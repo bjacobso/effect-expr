@@ -227,6 +227,57 @@ const trimImpl: BuiltinImpl = (args, _limits, span) =>
     return str.slice(start, end);
   });
 
+const trimPrefixImpl: BuiltinImpl = (args, _limits, span) =>
+  Effect.gen(function* () {
+    yield* expectExactArity("trimPrefix", args, 2, span);
+    const str = yield* expectString("trimPrefix", args[0]!, span);
+    const prefix = yield* expectString("trimPrefix", args[1]!, span);
+    return str.startsWith(prefix) ? str.slice(prefix.length) : str;
+  });
+
+const trimSuffixImpl: BuiltinImpl = (args, _limits, span) =>
+  Effect.gen(function* () {
+    yield* expectExactArity("trimSuffix", args, 2, span);
+    const str = yield* expectString("trimSuffix", args[0]!, span);
+    const suffix = yield* expectString("trimSuffix", args[1]!, span);
+    return suffix.length > 0 && str.endsWith(suffix)
+      ? str.slice(0, str.length - suffix.length)
+      : str;
+  });
+
+const splitN = (str: string, sep: string, limit: number): Array<string> => {
+  if (limit === 0) {
+    return [];
+  }
+  if (limit < 0) {
+    return str.split(sep);
+  }
+  if (limit === 1) {
+    return [str];
+  }
+  if (sep.length === 0) {
+    const chars = [...str];
+    if (chars.length <= limit) {
+      return chars;
+    }
+    const head = chars.slice(0, limit - 1);
+    head.push(chars.slice(limit - 1).join(""));
+    return head;
+  }
+  const parts: Array<string> = [];
+  let pos = 0;
+  while (parts.length < limit - 1) {
+    const idx = str.indexOf(sep, pos);
+    if (idx === -1) {
+      break;
+    }
+    parts.push(str.slice(pos, idx));
+    pos = idx + sep.length;
+  }
+  parts.push(str.slice(pos));
+  return parts;
+};
+
 const splitImpl: BuiltinImpl = (args, limits, span) =>
   Effect.gen(function* () {
     yield* expectArityRange("split", args, 2, 3, span);
@@ -240,18 +291,73 @@ const splitImpl: BuiltinImpl = (args, limits, span) =>
           new ExprEvalError({ message: "split() limit must be an integer", span }),
         );
       }
-      if (limit === 0) {
-        parts = [];
-      } else if (limit < 0) {
-        parts = str.split(sep);
-      } else {
-        parts = str.split(sep, limit);
-      }
+      parts = splitN(str, sep, limit);
     } else {
       parts = str.split(sep);
     }
     yield* checkCollectionSize(parts.length, limits, span);
     return parts;
+  });
+
+const splitAfterImpl: BuiltinImpl = (args, limits, span) =>
+  Effect.gen(function* () {
+    yield* expectArityRange("splitAfter", args, 2, 3, span);
+    const str = yield* expectString("splitAfter", args[0]!, span);
+    const sep = yield* expectString("splitAfter", args[1]!, span);
+    let limit = -1;
+    if (args.length === 3) {
+      limit = yield* expectNumber("splitAfter", args[2]!, span);
+      if (!Number.isInteger(limit)) {
+        return yield* Effect.fail(
+          new ExprEvalError({ message: "splitAfter() limit must be an integer", span }),
+        );
+      }
+    }
+    let parts: Array<string>;
+    if (limit === 0) {
+      parts = [];
+    } else if (limit === 1) {
+      parts = [str];
+    } else if (sep.length === 0) {
+      const chars = [...str];
+      if (limit < 0 || chars.length <= limit) {
+        parts = chars;
+      } else {
+        parts = chars.slice(0, limit - 1);
+        parts.push(chars.slice(limit - 1).join(""));
+      }
+    } else {
+      parts = [];
+      let pos = 0;
+      while (limit < 0 || parts.length < limit - 1) {
+        const idx = str.indexOf(sep, pos);
+        if (idx === -1) {
+          break;
+        }
+        const nextPos = idx + sep.length;
+        parts.push(str.slice(pos, nextPos));
+        pos = nextPos;
+      }
+      if (pos < str.length || parts.length === 0) {
+        parts.push(str.slice(pos));
+      }
+    }
+    yield* checkCollectionSize(parts.length, limits, span);
+    return parts;
+  });
+
+const repeatImpl: BuiltinImpl = (args, limits, span) =>
+  Effect.gen(function* () {
+    yield* expectExactArity("repeat", args, 2, span);
+    const str = yield* expectString("repeat", args[0]!, span);
+    const count = yield* expectNumber("repeat", args[1]!, span);
+    if (!Number.isInteger(count) || count < 0) {
+      return yield* Effect.fail(
+        new ExprEvalError({ message: "repeat() count must be a non-negative integer", span }),
+      );
+    }
+    yield* checkStringLength(str.length * count, limits, span);
+    return str.repeat(count);
   });
 
 const joinImpl: BuiltinImpl = (args, limits, span) =>
@@ -337,6 +443,30 @@ const indexOfImpl: BuiltinImpl = (args, _limits, span) =>
     return yield* typeError("indexOf", "string or list", target, span);
   });
 
+const lastIndexOfImpl: BuiltinImpl = (args, _limits, span) =>
+  Effect.gen(function* () {
+    yield* expectArityRange("lastIndexOf", args, 2, 3, span);
+    const target = args[0]!;
+    const search = args[1]!;
+    const hasOffset = args.length === 3;
+    const offset = hasOffset ? yield* expectNumber("lastIndexOf", args[2]!, span) : undefined;
+    if (typeof target === "string") {
+      const needle = yield* expectString("lastIndexOf", search, span);
+      return offset === undefined ? target.lastIndexOf(needle) : target.lastIndexOf(needle, offset);
+    }
+    if (Array.isArray(target)) {
+      const start =
+        offset === undefined ? target.length - 1 : Math.min(target.length - 1, Math.trunc(offset));
+      for (let i = start; i >= 0; i--) {
+        if (deepEqual(target[i]!, search)) {
+          return i;
+        }
+      }
+      return -1;
+    }
+    return yield* typeError("lastIndexOf", "string or list", target, span);
+  });
+
 const sliceImpl: BuiltinImpl = (args, _limits, span) =>
   Effect.gen(function* () {
     yield* expectArityRange("slice", args, 2, 3, span);
@@ -412,8 +542,22 @@ const reverseImpl: BuiltinImpl = (args, _limits, span) =>
 
 const sortImpl: BuiltinImpl = (args, _limits, span) =>
   Effect.gen(function* () {
-    yield* expectExactArity("sort", args, 1, span);
+    yield* expectArityRange("sort", args, 1, 2, span);
     const list = yield* expectArray("sort", args[0]!, span);
+    let descending = false;
+    if (args.length === 2) {
+      const order = yield* expectString("sort", args[1]!, span);
+      if (order === "desc") {
+        descending = true;
+      } else if (order !== "asc") {
+        return yield* Effect.fail(
+          new ExprEvalError({
+            message: `sort() order must be "asc" or "desc", got "${order}"`,
+            span,
+          }),
+        );
+      }
+    }
     if (list.length <= 1) {
       return [...list];
     }
@@ -423,16 +567,33 @@ const sortImpl: BuiltinImpl = (args, _limits, span) =>
       yield* compareValues(head, list[i]!, span);
     }
     const copy = [...list];
-    // Insertion/merge sort using synchronous comparison (already validated)
+    const dir = descending ? -1 : 1;
+    // Sort using synchronous comparison (already validated)
     copy.sort((a, b) => {
-      if (typeof a === "number" && typeof b === "number") return a - b;
-      if (typeof a === "string" && typeof b === "string") return a < b ? -1 : a > b ? 1 : 0;
-      if (typeof a === "boolean" && typeof b === "boolean") return a === b ? 0 : a ? 1 : -1;
-      if (isTimestamp(a) && isTimestamp(b)) return a.getTime() - b.getTime();
-      if (isDuration(a) && isDuration(b)) return a.millis - b.millis;
+      if (typeof a === "number" && typeof b === "number") return (a - b) * dir;
+      if (typeof a === "string" && typeof b === "string") return (a < b ? -1 : a > b ? 1 : 0) * dir;
+      if (typeof a === "boolean" && typeof b === "boolean") return (a === b ? 0 : a ? 1 : -1) * dir;
+      if (isTimestamp(a) && isTimestamp(b)) return (a.getTime() - b.getTime()) * dir;
+      if (isDuration(a) && isDuration(b)) return (a.millis - b.millis) * dir;
       return 0;
     });
     return copy;
+  });
+
+const takeImpl: BuiltinImpl = (args, _limits, span) =>
+  Effect.gen(function* () {
+    yield* expectExactArity("take", args, 2, span);
+    const list = yield* expectArray("take", args[0]!, span);
+    const count = yield* expectNumber("take", args[1]!, span);
+    if (!Number.isInteger(count)) {
+      return yield* Effect.fail(
+        new ExprEvalError({ message: "take() count must be an integer", span }),
+      );
+    }
+    if (count <= 0) {
+      return [];
+    }
+    return list.slice(0, count);
   });
 
 const uniqueImpl: BuiltinImpl = (args, _limits, span) =>
@@ -571,12 +732,48 @@ const meanImpl: BuiltinImpl = (args, _limits, span) =>
     return total / list.length;
   });
 
+const medianImpl: BuiltinImpl = (args, _limits, span) =>
+  Effect.gen(function* () {
+    yield* expectExactArity("median", args, 1, span);
+    const list = yield* expectArray("median", args[0]!, span);
+    if (list.length === 0) {
+      return yield* Effect.fail(
+        new ExprEvalError({ message: "median() cannot operate on an empty list", span }),
+      );
+    }
+    const nums: Array<number> = [];
+    for (const item of list) {
+      const n = yield* expectNumber("median", item, span);
+      if (Number.isNaN(n)) {
+        return yield* Effect.fail(
+          new ExprEvalError({ message: "median() cannot operate on NaN", span }),
+        );
+      }
+      nums.push(n);
+    }
+    nums.sort((a, b) => a - b);
+    const mid = Math.floor(nums.length / 2);
+    if (nums.length % 2 === 1) {
+      return nums[mid]!;
+    }
+    return (nums[mid - 1]! + nums[mid]!) / 2;
+  });
+
+const dynImpl: BuiltinImpl = (args, _limits, span) =>
+  Effect.gen(function* () {
+    yield* expectExactArity("dyn", args, 1, span);
+    return args[0]!;
+  });
+
+const INT64_MIN_FLOAT = -9_223_372_036_854_775_808;
+const INT64_MAX_EXCLUSIVE_FLOAT = 9_223_372_036_854_775_808;
+
 const intImpl: BuiltinImpl = (args, _limits, span) =>
   Effect.gen(function* () {
     yield* expectExactArity("int", args, 1, span);
     const val = args[0]!;
     if (typeof val === "number") {
-      if (!Number.isFinite(val)) {
+      if (!Number.isFinite(val) || val < INT64_MIN_FLOAT || val >= INT64_MAX_EXCLUSIVE_FLOAT) {
         return yield* Effect.fail(
           new ExprEvalError({ message: `Cannot convert ${String(val)} to int`, span }),
         );
@@ -602,7 +799,7 @@ const intImpl: BuiltinImpl = (args, _limits, span) =>
       return parsed;
     }
     if (isTimestamp(val)) {
-      return Math.trunc(val.getTime());
+      return Math.floor(val.getTime() / 1_000);
     }
     if (isDuration(val)) {
       return Math.trunc(val.millis);
@@ -638,6 +835,17 @@ const doubleImpl: BuiltinImpl = (args, _limits, span) =>
     return yield* typeError("double", "number, boolean, or string", val, span);
   });
 
+const formatTimestampIso = (date: Date): string =>
+  date
+    .toISOString()
+    .replace(/\.000Z$/, "Z")
+    .replace(/(\.\d*?[1-9])0+Z$/, "$1Z");
+
+const formatDurationCel = (millis: number): string => {
+  const seconds = millis / 1_000;
+  return `${String(seconds)}s`;
+};
+
 const stringImpl: BuiltinImpl = (args, limits, span) =>
   Effect.gen(function* () {
     yield* expectExactArity("string", args, 1, span);
@@ -650,15 +858,18 @@ const stringImpl: BuiltinImpl = (args, limits, span) =>
     } else if (typeof val === "boolean" || typeof val === "number") {
       result = String(val);
     } else if (isTimestamp(val)) {
-      result = val.toISOString();
+      result = formatTimestampIso(val);
     } else if (isDuration(val)) {
-      result = `${val.millis}ms`;
+      result = formatDurationCel(val.millis);
     } else {
       result = JSON.stringify(val);
     }
     yield* checkStringLength(result.length, limits, span);
     return result;
   });
+
+const CEL_TRUE_STRINGS: ReadonlySet<string> = new Set(["true", "TRUE", "True", "t", "T", "1"]);
+const CEL_FALSE_STRINGS: ReadonlySet<string> = new Set(["false", "FALSE", "False", "f", "F", "0"]);
 
 const boolImpl: BuiltinImpl = (args, _limits, span) =>
   Effect.gen(function* () {
@@ -674,11 +885,10 @@ const boolImpl: BuiltinImpl = (args, _limits, span) =>
       return false;
     }
     if (typeof val === "string") {
-      const lower = val.trim().toLowerCase();
-      if (lower === "true" || lower === "1" || lower === "t") {
+      if (CEL_TRUE_STRINGS.has(val)) {
         return true;
       }
-      if (lower === "false" || lower === "0" || lower === "f") {
+      if (CEL_FALSE_STRINGS.has(val)) {
         return false;
       }
       return yield* Effect.fail(
@@ -698,10 +908,39 @@ const timestampImpl: BuiltinImpl = (args, _limits, span) =>
   Effect.gen(function* () {
     yield* expectExactArity("timestamp", args, 1, span);
     const val = args[0]!;
-    if (typeof val === "string" || typeof val === "number" || isTimestamp(val)) {
+    if (typeof val === "number") {
+      if (!Number.isFinite(val) || !Number.isInteger(val)) {
+        return yield* Effect.fail(
+          new ExprEvalError({
+            message: `timestamp() expects integer Unix seconds, got ${String(val)}`,
+            span,
+          }),
+        );
+      }
+      return yield* timestamp(val * 1_000, span);
+    }
+    if (typeof val === "string" || isTimestamp(val)) {
       return yield* timestamp(val, span);
     }
     return yield* typeError("timestamp", "string, number, or timestamp", val, span);
+  });
+
+const dateImpl: BuiltinImpl = (args, _limits, span) =>
+  Effect.gen(function* () {
+    yield* expectExactArity("date", args, 1, span);
+    const val = args[0]!;
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      // Normalize "YYYY-MM-DD HH:MM:SS" to ISO-8601 UTC if no timezone/T separator
+      const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(trimmed)
+        ? trimmed.replace(" ", "T") + (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed) ? "" : "Z")
+        : trimmed;
+      return yield* timestamp(normalized, span);
+    }
+    if (isTimestamp(val)) {
+      return yield* timestamp(val, span);
+    }
+    return yield* typeError("date", "string or timestamp", val, span);
   });
 
 const durationImpl: BuiltinImpl = (args, _limits, span) =>
@@ -724,26 +963,163 @@ const nowImpl: BuiltinImpl = (args, _limits, span) =>
     return new Date(millis);
   });
 
+interface ZonedDateParts {
+  readonly year: number;
+  readonly month: number; // 0-based (0..11)
+  readonly day: number; // 1-based (1..31)
+  readonly dayOfWeek: number; // 0-based (0=Sun..6=Sat)
+  readonly dayOfYear: number; // 0-based (0..365)
+  readonly hours: number; // 0..23
+  readonly minutes: number; // 0..59
+  readonly seconds: number; // 0..59
+  readonly milliseconds: number; // 0..999
+}
+
+const WEEKDAY_MAP: Readonly<Record<string, number>> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+const FIXED_OFFSET_RE = /^([+-])?(\d{2}):(\d{2})$/;
+
+const computeDayOfYear = (year: number, month: number, day: number): number => {
+  const jan1 = new Date(0);
+  jan1.setUTCFullYear(year, 0, 1);
+  jan1.setUTCHours(0, 0, 0, 0);
+  const current = new Date(0);
+  current.setUTCFullYear(year, month, day);
+  current.setUTCHours(0, 0, 0, 0);
+  return Math.round((current.getTime() - jan1.getTime()) / 86_400_000);
+};
+
+const utcParts = (date: Date): ZonedDateParts => {
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth();
+  const day = date.getUTCDate();
+  return {
+    year,
+    month,
+    day,
+    dayOfWeek: date.getUTCDay(),
+    dayOfYear: computeDayOfYear(year, month, day),
+    hours: date.getUTCHours(),
+    minutes: date.getUTCMinutes(),
+    seconds: date.getUTCSeconds(),
+    milliseconds: date.getUTCMilliseconds(),
+  };
+};
+
+const getZonedParts = (
+  date: Date,
+  tz: string | undefined,
+  span?: SourceSpan,
+): Effect.Effect<ZonedDateParts, ExprEvalError> => {
+  if (tz === undefined || tz === "UTC" || tz === "Etc/UTC" || tz === "Z") {
+    return Effect.succeed(utcParts(date));
+  }
+  const offsetMatch = FIXED_OFFSET_RE.exec(tz);
+  if (offsetMatch !== null) {
+    const sign = offsetMatch[1] === "-" ? -1 : 1;
+    const hours = Number(offsetMatch[2]);
+    const minutes = Number(offsetMatch[3]);
+    if (hours > 23 || minutes > 59) {
+      return Effect.fail(new ExprEvalError({ message: `Invalid timezone offset: "${tz}"`, span }));
+    }
+    const offsetMs = sign * (hours * 60 + minutes) * 60_000;
+    const shifted = new Date(date.getTime() + offsetMs);
+    return Effect.succeed(utcParts(shifted));
+  }
+  try {
+    const formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    const parts = formatter.formatToParts(date);
+    let year = 0;
+    let month = 0;
+    let day = 1;
+    let dayOfWeek = 0;
+    let hours = 0;
+    let minutes = 0;
+    let seconds = 0;
+    for (const part of parts) {
+      switch (part.type) {
+        case "year":
+          year = Number(part.value);
+          break;
+        case "month":
+          month = Number(part.value) - 1;
+          break;
+        case "day":
+          day = Number(part.value);
+          break;
+        case "weekday":
+          dayOfWeek = WEEKDAY_MAP[part.value] ?? 0;
+          break;
+        case "hour":
+          hours = Number(part.value) % 24;
+          break;
+        case "minute":
+          minutes = Number(part.value);
+          break;
+        case "second":
+          seconds = Number(part.value);
+          break;
+      }
+    }
+    return Effect.succeed({
+      year,
+      month,
+      day,
+      dayOfWeek,
+      dayOfYear: computeDayOfYear(year, month, day),
+      hours,
+      minutes,
+      seconds,
+      milliseconds: date.getUTCMilliseconds(),
+    });
+  } catch (cause) {
+    return Effect.fail(new ExprEvalError({ message: `Invalid timezone: "${tz}"`, span, cause }));
+  }
+};
+
 const timestampGetter =
-  (name: string, getter: (date: Date) => number): BuiltinImpl =>
+  (name: string, getter: (parts: ZonedDateParts) => number): BuiltinImpl =>
   (args, _limits, span) =>
     Effect.gen(function* () {
-      yield* expectExactArity(name, args, 1, span);
+      yield* expectArityRange(name, args, 1, 2, span);
       const val = args[0]!;
-      if (isTimestamp(val)) {
-        return getter(val);
+      if (!isTimestamp(val)) {
+        return yield* typeError(name, "timestamp", val, span);
       }
-      return yield* typeError(name, "timestamp", val, span);
+      const tz = args.length === 2 ? yield* expectString(name, args[1]!, span) : undefined;
+      const parts = yield* getZonedParts(val, tz, span);
+      return getter(parts);
     });
 
 const getHoursImpl: BuiltinImpl = (args, _limits, span) =>
   Effect.gen(function* () {
-    yield* expectExactArity("getHours", args, 1, span);
+    yield* expectArityRange("getHours", args, 1, 2, span);
     const val = args[0]!;
     if (isTimestamp(val)) {
-      return val.getUTCHours();
+      const tz = args.length === 2 ? yield* expectString("getHours", args[1]!, span) : undefined;
+      const parts = yield* getZonedParts(val, tz, span);
+      return parts.hours;
     }
     if (isDuration(val)) {
+      yield* expectExactArity("getHours", args, 1, span);
       return Math.trunc(val.millis / 3_600_000);
     }
     return yield* typeError("getHours", "timestamp or duration", val, span);
@@ -751,12 +1127,15 @@ const getHoursImpl: BuiltinImpl = (args, _limits, span) =>
 
 const getMinutesImpl: BuiltinImpl = (args, _limits, span) =>
   Effect.gen(function* () {
-    yield* expectExactArity("getMinutes", args, 1, span);
+    yield* expectArityRange("getMinutes", args, 1, 2, span);
     const val = args[0]!;
     if (isTimestamp(val)) {
-      return val.getUTCMinutes();
+      const tz = args.length === 2 ? yield* expectString("getMinutes", args[1]!, span) : undefined;
+      const parts = yield* getZonedParts(val, tz, span);
+      return parts.minutes;
     }
     if (isDuration(val)) {
+      yield* expectExactArity("getMinutes", args, 1, span);
       return Math.trunc(val.millis / 60_000);
     }
     return yield* typeError("getMinutes", "timestamp or duration", val, span);
@@ -764,12 +1143,15 @@ const getMinutesImpl: BuiltinImpl = (args, _limits, span) =>
 
 const getSecondsImpl: BuiltinImpl = (args, _limits, span) =>
   Effect.gen(function* () {
-    yield* expectExactArity("getSeconds", args, 1, span);
+    yield* expectArityRange("getSeconds", args, 1, 2, span);
     const val = args[0]!;
     if (isTimestamp(val)) {
-      return val.getUTCSeconds();
+      const tz = args.length === 2 ? yield* expectString("getSeconds", args[1]!, span) : undefined;
+      const parts = yield* getZonedParts(val, tz, span);
+      return parts.seconds;
     }
     if (isDuration(val)) {
+      yield* expectExactArity("getSeconds", args, 1, span);
       return Math.trunc(val.millis / 1_000);
     }
     return yield* typeError("getSeconds", "timestamp or duration", val, span);
@@ -777,12 +1159,16 @@ const getSecondsImpl: BuiltinImpl = (args, _limits, span) =>
 
 const getMillisecondsImpl: BuiltinImpl = (args, _limits, span) =>
   Effect.gen(function* () {
-    yield* expectExactArity("getMilliseconds", args, 1, span);
+    yield* expectArityRange("getMilliseconds", args, 1, 2, span);
     const val = args[0]!;
     if (isTimestamp(val)) {
-      return val.getUTCMilliseconds();
+      const tz =
+        args.length === 2 ? yield* expectString("getMilliseconds", args[1]!, span) : undefined;
+      const parts = yield* getZonedParts(val, tz, span);
+      return parts.milliseconds;
     }
     if (isDuration(val)) {
+      yield* expectExactArity("getMilliseconds", args, 1, span);
       return Math.trunc(val.millis);
     }
     return yield* typeError("getMilliseconds", "timestamp or duration", val, span);
@@ -794,24 +1180,33 @@ const BUILTINS: Readonly<Record<string, BuiltinImpl>> = {
   len: sizeImpl,
   contains: containsImpl,
   startsWith: startsWithImpl,
+  hasPrefix: startsWithImpl,
   endsWith: endsWithImpl,
+  hasSuffix: endsWithImpl,
   matches: matchesImpl,
   lower: lowerImpl,
   lowerAscii: lowerImpl,
   upper: upperImpl,
   upperAscii: upperImpl,
   trim: trimImpl,
+  trimPrefix: trimPrefixImpl,
+  trimSuffix: trimSuffixImpl,
   split: splitImpl,
+  splitAfter: splitAfterImpl,
+  repeat: repeatImpl,
   join: joinImpl,
   replace: replaceImpl,
   indexOf: indexOfImpl,
+  lastIndexOf: lastIndexOfImpl,
   slice: sliceImpl,
   keys: keysImpl,
   values: valuesImpl,
   concat: concatImpl,
   reverse: reverseImpl,
   sort: sortImpl,
+  take: takeImpl,
   unique: uniqueImpl,
+  uniq: uniqueImpl,
   flatten: flattenImpl,
   first: firstImpl,
   last: lastImpl,
@@ -824,7 +1219,9 @@ const BUILTINS: Readonly<Record<string, BuiltinImpl>> = {
   max: minMaxImpl("max", (cmp) => cmp < 0),
   sum: sumImpl,
   mean: meanImpl,
+  median: medianImpl,
   // Type conversions & time
+  dyn: dynImpl,
   int: intImpl,
   double: doubleImpl,
   float: doubleImpl,
@@ -832,12 +1229,16 @@ const BUILTINS: Readonly<Record<string, BuiltinImpl>> = {
   bool: boolImpl,
   type: typeImpl,
   timestamp: timestampImpl,
+  date: dateImpl,
   duration: durationImpl,
   now: nowImpl,
   // Timestamp / Duration methods
-  getFullYear: timestampGetter("getFullYear", (d) => d.getUTCFullYear()),
-  getMonth: timestampGetter("getMonth", (d) => d.getUTCMonth()),
-  getDate: timestampGetter("getDate", (d) => d.getUTCDate()),
+  getFullYear: timestampGetter("getFullYear", (p) => p.year),
+  getMonth: timestampGetter("getMonth", (p) => p.month),
+  getDate: timestampGetter("getDate", (p) => p.day),
+  getDayOfMonth: timestampGetter("getDayOfMonth", (p) => p.day - 1),
+  getDayOfWeek: timestampGetter("getDayOfWeek", (p) => p.dayOfWeek),
+  getDayOfYear: timestampGetter("getDayOfYear", (p) => p.dayOfYear),
   getHours: getHoursImpl,
   getMinutes: getMinutesImpl,
   getSeconds: getSecondsImpl,

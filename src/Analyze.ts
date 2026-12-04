@@ -85,6 +85,16 @@ export const analyzeAst = (ast: Expr): AnalysisResult => {
         visit(node.index, bound);
         return;
 
+      case "Slice":
+        visit(node.object, bound);
+        if (node.start !== undefined) {
+          visit(node.start, bound);
+        }
+        if (node.end !== undefined) {
+          visit(node.end, bound);
+        }
+        return;
+
       case "Call":
         functions.add(node.callee);
         if (node.receiver !== undefined) {

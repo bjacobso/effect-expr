@@ -148,6 +148,49 @@ const program = Expr.evaluate(`items.all(x, x > 0)`, { items: [1, 2, 3] }, { dia
 | `effect-expr/Check` | Static typechecker |
 | `effect-expr/Analyze` | AST analysis (free variables, complexity, referenced paths) |
 
+## Conformance
+
+`effect-expr` is tested against both the official Google CEL conformance suites and an `expr-lang/expr` compatibility suite.
+
+### Google CEL (`cel-expr/cel-conformance`)
+
+14 official `.textproto` suites are vendored under `test/conformance/testdata/cel/` and executed via `test/conformance/cel.test.ts`: **770 passed / 0 failed** (767 skipped for intentional JS/non-protobuf non-goals, 1,537 total).
+
+| Suite | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| `basic` | 32 | 0 | 10 |
+| `comparisons` | 259 | 0 | 265 |
+| `conversions` | 43 | 0 | 66 |
+| `dynamic` | 0 | 0 | 226 |
+| `fields` | 26 | 0 | 34 |
+| `fp_math` | 30 | 0 | 0 |
+| `integer_math` | 33 | 0 | 31 |
+| `lists` | 31 | 0 | 8 |
+| `logic` | 30 | 0 | 0 |
+| `macros` | 41 | 0 | 3 |
+| `parse` | 126 | 0 | 93 |
+| `plumbing` | 5 | 0 | 0 |
+| `string` | 45 | 0 | 6 |
+| `timestamps` | 69 | 0 | 25 |
+| **Total** | **770** | **0** | **767** |
+
+Explicitly skipped non-goals (767): container/namespace resolution (217), `uint64` (207), `bytes` (124), protobuf messages/wrappers/`Any`/`Struct` (102), `int64` beyond JS `Number.MAX_SAFE_INTEGER` (42), `type` values (29), non-string map keys (25), and nanosecond precision (21).
+
+### `expr-lang/expr` Compatibility
+
+`test/conformance/expr.test.ts` verifies **65 passed / 0 failed** across `expr-lang/expr` behavior:
+
+- **Literals & Syntax**: underscore numeric separators, binary/octal/hex literals, backtick raw strings, slices (`arr[1:3]`, `str[:2]`), and ranges (`1..5`).
+- **Operators & Control Flow**: unary `+`, right-associative `**`/`^`, pipe `|` precedence, short-circuiting, and nil-safety (`?.`, `??`).
+- **Predicates, Macros & Builtins**: `#` predicates/macros (`filter`, `map`, `all`, `any`, `one`, `none`, `count`, `find`, `sum`, `reduce`), string builtins (`trimPrefix`, `trimSuffix`, `split`/`splitAfter`, `repeat`, `lastIndexOf`, `hasPrefix`, `hasSuffix`), collection builtins (`sort` with direction, `take`, `uniq`, `median`), and date builtins (`date`, `timestamp`, `duration`).
+- **Static Checking & Safety**: `check()` parity (including piped calls and multi-arity builtins) and execution limit enforcement.
+
+### Running Conformance & Test Suites
+
+```bash
+pnpm test
+```
+
 ## License
 
 MIT

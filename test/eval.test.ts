@@ -511,3 +511,65 @@ describe("Prototype-pollution defense", () => {
     expect(optErr).toBeInstanceOf(ExprEvalError);
   });
 });
+
+describe("Spec conformance edge cases", () => {
+  it("evaluates unary +, exponentiation **, and slicing with limits", async () => {
+    const opts = { dialect: "expr" as const };
+    expect(await runOk(evaluate("+42", {}, opts))).toBe(42);
+    expect(await runFail(evaluate('+"hi"', {}, opts))).toBeInstanceOf(ExprEvalError);
+    expect(await runOk(evaluate("2 ** 3 ** 2", {}, opts))).toBe(512);
+    expect(await runOk(evaluate("arr[1:3]", { arr: [10, 20, 30, 40] }, opts))).toEqual([20, 30]);
+    expect(await runOk(evaluate("arr[-2:]", { arr: [10, 20, 30, 40] }, opts))).toEqual([30, 40]);
+    expect(await runOk(evaluate("s[1:4]", { s: "hello" }, opts))).toBe("ell");
+
+    const limitErr = await runFail(
+      evaluate(
+        "arr[:]",
+        { arr: [1, 2, 3, 4] },
+        { dialect: "expr", limits: { maxCollectionSize: 2 } },
+      ),
+    );
+    expect(limitErr).toBeInstanceOf(ExprLimitError);
+  });
+
+  it("handles IEEE 754 float division by zero, NaN comparisons, and CEL float modulo error", async () => {
+    expect(await runOk(evaluate("15.75 / 0.0"))).toBe(Number.POSITIVE_INFINITY);
+    expect(await runOk(evaluate("-15.75 / 0.0"))).toBe(Number.NEGATIVE_INFINITY);
+    expect(Number.isNaN((await runOk(evaluate("0.0 / 0.0"))) as number)).toBe(true);
+    expect(await runOk(evaluate("0.0 / 0.0 == 0.0 / 0.0"))).toBe(false);
+    expect(await runOk(evaluate("0.0 / 0.0 != 0.0 / 0.0"))).toBe(true);
+    expect(await runOk(evaluate("0.0 / 0.0 < 1.0"))).toBe(false);
+    expect(await runFail(evaluate("47.5 % 5.5"))).toBeInstanceOf(ExprEvalError);
+  });
+
+  it("supports CEL commutative short-circuiting without swallowing ExprLimitError", async () => {
+    expect(await runOk(evaluate("x || true"))).toBe(true);
+    expect(await runOk(evaluate("x && false"))).toBe(false);
+    expect(await runOk(evaluate("[1, 2, 3].all(e, 6 / (2 - e) == 6)"))).toBe(false);
+    expect(await runFail(evaluate("[3, 2, 1, 0].exists_one(n, 12 / n > 1)"))).toBeInstanceOf(
+      ExprEvalError,
+    );
+
+    const limitErr = await runFail(
+      evaluate("[1, 2, 3, 4, 5].all(x, x > 0) || true", {}, { limits: { maxSteps: 3 } }),
+    );
+    expect(limitErr).toBeInstanceOf(ExprLimitError);
+  });
+
+  it("supports timestamp selectors with timezones, range validation, and qualified identifiers", async () => {
+    expect(await runOk(evaluate("timestamp('2009-02-13T23:31:30Z').getDayOfMonth('+11:00')"))).toBe(
+      13,
+    );
+    expect(
+      await runOk(evaluate("timestamp('2009-02-13T23:31:30Z').getMinutes('Asia/Kathmandu')")),
+    ).toBe(16);
+    expect(await runFail(evaluate("timestamp('0000-01-01T00:00:00Z')"))).toBeInstanceOf(
+      ExprEvalError,
+    );
+    expect(await runFail(evaluate("duration('315576000001s')"))).toBeInstanceOf(ExprEvalError);
+    expect(await runOk(evaluate("a.b.c", { "a.b.c": "longest", "a.b": { c: "shorter" } }))).toBe(
+      "longest",
+    );
+    expect(await runOk(evaluate("7 in {}"))).toBe(false);
+  });
+});

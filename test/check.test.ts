@@ -177,6 +177,22 @@ describe("Analyze", () => {
     expect(exprResult.paths).toEqual(["user.profile.role", "tags"]);
     expect(exprResult.functions).toEqual(["len"]);
   });
+
+  it("walks Slice, unary +, and binary ** nodes", async () => {
+    const sliceFull = await Effect.runPromise(
+      analyze(`items[startIdx:endIdx]`, { dialect: "expr" }),
+    );
+    expect(sliceFull.roots).toEqual(["items", "startIdx", "endIdx"]);
+
+    const sliceOpen = await Effect.runPromise(analyze(`items[:limit]`, { dialect: "expr" }));
+    expect(sliceOpen.roots).toEqual(["items", "limit"]);
+
+    const sliceAll = await Effect.runPromise(analyze(`items[:]`, { dialect: "expr" }));
+    expect(sliceAll.roots).toEqual(["items"]);
+
+    const ops = await Effect.runPromise(analyze(`+base ** exp`, { dialect: "expr" }));
+    expect(ops.roots).toEqual(["base", "exp"]);
+  });
 });
 
 describe("Check", () => {
@@ -378,5 +394,220 @@ describe("Check", () => {
 
     const err = await Effect.runPromise(checkAst(ast, { a: Type.string, b: Type.number }));
     expect(err.passed).toBe(false);
+  });
+
+  it("checks Slice expressions on lists, strings, and any", async () => {
+    const env = {
+      arr: Type.list(Type.string),
+      str: Type.string,
+      dynVal: Type.any,
+      num: Type.number,
+    };
+
+    const listSlice = await Effect.runPromise(check(`arr[1:3]`, env, { dialect: "expr" }));
+    expect(listSlice.passed).toBe(true);
+    expect(listSlice.type).toEqual(Type.list(Type.string));
+
+    const openSlices = await Effect.runPromise(check(`arr[:2]`, env, { dialect: "expr" }));
+    expect(openSlices.passed).toBe(true);
+    expect(openSlices.type).toEqual(Type.list(Type.string));
+
+    const strSlice = await Effect.runPromise(check(`str[1:]`, env, { dialect: "expr" }));
+    expect(strSlice.passed).toBe(true);
+    expect(strSlice.type).toEqual(Type.string);
+
+    const fullSlice = await Effect.runPromise(check(`str[:]`, env, { dialect: "expr" }));
+    expect(fullSlice.passed).toBe(true);
+    expect(fullSlice.type).toEqual(Type.string);
+
+    const dynSlice = await Effect.runPromise(check(`dynVal[0:num]`, env, { dialect: "expr" }));
+    expect(dynSlice.passed).toBe(true);
+    expect(dynSlice.type).toEqual(Type.any);
+
+    const badTarget = await Effect.runPromise(check(`num[0:1]`, env, { dialect: "expr" }));
+    expect(badTarget.passed).toBe(false);
+    expect(badTarget.diagnostics[0]?.message).toContain("Cannot slice");
+
+    const badStart = await Effect.runPromise(check(`arr["a":2]`, env, { dialect: "expr" }));
+    expect(badStart.passed).toBe(false);
+    expect(badStart.diagnostics[0]?.message).toContain("Slice start index");
+
+    const badEnd = await Effect.runPromise(check(`arr[0:"b"]`, env, { dialect: "expr" }));
+    expect(badEnd.passed).toBe(false);
+    expect(badEnd.diagnostics[0]?.message).toContain("Slice end index");
+  });
+
+  it("checks unary + and binary ** / ^ operators", async () => {
+    const env = { x: Type.number, s: Type.string, d: Type.any };
+
+    const unaryPlusNum = await Effect.runPromise(check(`+x`, env, { dialect: "expr" }));
+    expect(unaryPlusNum.passed).toBe(true);
+    expect(unaryPlusNum.type).toEqual(Type.number);
+
+    const unaryPlusDyn = await Effect.runPromise(check(`+d`, env, { dialect: "expr" }));
+    expect(unaryPlusDyn.passed).toBe(true);
+    expect(unaryPlusDyn.type).toEqual(Type.any);
+
+    const unaryPlusBad = await Effect.runPromise(check(`+s`, env, { dialect: "expr" }));
+    expect(unaryPlusBad.passed).toBe(false);
+    expect(unaryPlusBad.diagnostics[0]?.message).toContain('Unary "+"');
+
+    const powNum = await Effect.runPromise(check(`x ** 2`, env, { dialect: "expr" }));
+    expect(powNum.passed).toBe(true);
+    expect(powNum.type).toEqual(Type.number);
+
+    const caretPow = await Effect.runPromise(check(`2 ^ x`, env, { dialect: "expr" }));
+    expect(caretPow.passed).toBe(true);
+    expect(caretPow.type).toEqual(Type.number);
+
+    const powDyn = await Effect.runPromise(check(`d ** 2`, env, { dialect: "expr" }));
+    expect(powDyn.passed).toBe(true);
+    expect(powDyn.type).toEqual(Type.any);
+
+    const powBad = await Effect.runPromise(check(`s ** 2`, env, { dialect: "expr" }));
+    expect(powBad.passed).toBe(false);
+    expect(powBad.diagnostics[0]?.message).toContain('Operator "**"');
+  });
+
+  it("checks piped 0-arg count() and multi-arity builtins", async () => {
+    const pipedCount = await Effect.runPromise(
+      check(`items | filter(#.active) | count()`, EnvSchema, { dialect: "expr" }),
+    );
+    expect(pipedCount.passed).toBe(true);
+    expect(pipedCount.type).toEqual(Type.number);
+
+    const directCount = await Effect.runPromise(
+      check(`count(items)`, EnvSchema, { dialect: "expr" }),
+    );
+    expect(directCount.passed).toBe(true);
+    expect(directCount.type).toEqual(Type.number);
+
+    const badCount = await Effect.runPromise(
+      check(`count(user.age)`, EnvSchema, { dialect: "expr" }),
+    );
+    expect(badCount.passed).toBe(false);
+
+    const trim1 = await Effect.runPromise(check(`trim(user.name)`, EnvSchema, { dialect: "expr" }));
+    expect(trim1.passed).toBe(true);
+    expect(trim1.type).toEqual(Type.string);
+
+    const trim2 = await Effect.runPromise(
+      check(`trim(user.name, "x")`, EnvSchema, { dialect: "expr" }),
+    );
+    expect(trim2.passed).toBe(true);
+    expect(trim2.type).toEqual(Type.string);
+
+    const split3 = await Effect.runPromise(
+      check(`split(user.name, ",", 2)`, EnvSchema, { dialect: "expr" }),
+    );
+    expect(split3.passed).toBe(true);
+    expect(split3.type).toEqual(Type.list(Type.string));
+
+    const replace4 = await Effect.runPromise(
+      check(`replace(user.name, "a", "b", 1)`, EnvSchema, { dialect: "expr" }),
+    );
+    expect(replace4.passed).toBe(true);
+    expect(replace4.type).toEqual(Type.string);
+
+    const concat3 = await Effect.runPromise(
+      check(`concat([1], [2], ["three"])`, EnvSchema, { dialect: "expr" }),
+    );
+    expect(concat3.passed).toBe(true);
+    expect(concat3.type).toEqual(Type.list(Type.union([Type.number, Type.string])));
+
+    const concatTooFew = await Effect.runPromise(
+      check(`concat([1])`, EnvSchema, { dialect: "expr" }),
+    );
+    expect(concatTooFew.passed).toBe(false);
+  });
+
+  it("checks CEL dyn() and timestamp selector methods with optional timezone", async () => {
+    const dynRes = await Effect.runPromise(check(`dyn(user.age)`, EnvSchema, { dialect: "cel" }));
+    expect(dynRes.passed).toBe(true);
+    expect(dynRes.type).toEqual(Type.any);
+
+    for (const method of [
+      "getDate",
+      "getDayOfMonth",
+      "getDayOfWeek",
+      "getDayOfYear",
+      "getFullYear",
+      "getHours",
+      "getMinutes",
+      "getMonth",
+      "getSeconds",
+    ]) {
+      const noTz = await Effect.runPromise(
+        check(`createdAt.${method}()`, EnvSchema, { dialect: "cel" }),
+      );
+      expect(noTz.passed, `${method}() should pass`).toBe(true);
+      expect(noTz.type).toEqual(Type.number);
+
+      const withTz = await Effect.runPromise(
+        check(`createdAt.${method}("America/Los_Angeles")`, EnvSchema, { dialect: "cel" }),
+      );
+      expect(withTz.passed, `${method}(tz) should pass`).toBe(true);
+      expect(withTz.type).toEqual(Type.number);
+
+      const badTz = await Effect.runPromise(
+        check(`createdAt.${method}(123)`, EnvSchema, { dialect: "cel" }),
+      );
+      expect(badTz.passed, `${method}(123) should fail`).toBe(false);
+    }
+
+    const durHours = await Effect.runPromise(
+      check(`ttl.getHours()`, EnvSchema, { dialect: "cel" }),
+    );
+    expect(durHours.passed).toBe(true);
+    expect(durHours.type).toEqual(Type.number);
+
+    const durHoursTz = await Effect.runPromise(
+      check(`ttl.getHours("UTC")`, EnvSchema, { dialect: "cel" }),
+    );
+    expect(durHoursTz.passed).toBe(false);
+  });
+
+  it("checks new expr-lang string, collection, and date builtins", async () => {
+    const env = {
+      s: Type.string,
+      nums: Type.list(Type.number),
+      tags: Type.list(Type.string),
+    };
+
+    const checks: ReadonlyArray<readonly [string, ReturnType<typeof formatType>]> = [
+      ['trimPrefix(s, "pre_")', "string"],
+      ['trimSuffix(s, "_suf")', "string"],
+      ['splitAfter(s, ",")', "list<string>"],
+      ['splitAfter(s, ",", 2)', "list<string>"],
+      ["repeat(s, 3)", "string"],
+      ['lastIndexOf(s, "a")', "number"],
+      ['hasPrefix(s, "a")', "boolean"],
+      ['hasSuffix(s, "z")', "boolean"],
+      ["sort(nums)", "list<number>"],
+      ['sort(nums, "desc")', "list<number>"],
+      ["take(tags, 2)", "list<string>"],
+      ["uniq(tags)", "list<string>"],
+      ["median(nums)", "number"],
+      ['date("2023-08-14T00:00:00Z")', "timestamp"],
+      ['date("2023-08-14", "2006-01-02")', "timestamp"],
+    ];
+
+    for (const [expr, expectedType] of checks) {
+      const res = await Effect.runPromise(check(expr, env, { dialect: "expr" }));
+      expect(res.passed, `${expr} should pass`).toBe(true);
+      expect(formatType(res.type)).toBe(expectedType);
+    }
+
+    const badRepeat = await Effect.runPromise(check(`repeat(s, "3")`, env, { dialect: "expr" }));
+    expect(badRepeat.passed).toBe(false);
+
+    const badTake = await Effect.runPromise(check(`take(tags, "2")`, env, { dialect: "expr" }));
+    expect(badTake.passed).toBe(false);
+
+    const badMedian = await Effect.runPromise(check(`median(tags)`, env, { dialect: "expr" }));
+    expect(badMedian.passed).toBe(false);
+
+    const badSortDir = await Effect.runPromise(check(`sort(nums, 1)`, env, { dialect: "expr" }));
+    expect(badSortDir.passed).toBe(false);
   });
 });

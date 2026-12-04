@@ -208,7 +208,7 @@ class RecursiveDescentParser {
 
   // 2. Nil coalescing: left ?? right (expr only, left-associative)
   private parseNilCoalesce(depth: number): Expr {
-    let left = this.parsePipe(depth);
+    let left = this.parseOr(depth);
     let chainDepth = depth;
     while (this.current().kind === "QuestionQuestion") {
       const op = this.advance();
@@ -217,7 +217,7 @@ class RecursiveDescentParser {
       }
       chainDepth += 1;
       this.checkDepth(chainDepth, op.span);
-      const right = this.parsePipe(depth + 1);
+      const right = this.parseOr(depth + 1);
       left = {
         _tag: "Binary",
         op: "??",
@@ -229,29 +229,7 @@ class RecursiveDescentParser {
     return left;
   }
 
-  // 3. Pipe: left | right (expr only, left-associative)
-  private parsePipe(depth: number): Expr {
-    let left = this.parseOr(depth);
-    let chainDepth = depth;
-    while (this.current().kind === "Pipe") {
-      const op = this.advance();
-      if (this.dialect === "cel") {
-        this.fail("Pipe operator '|' is not supported in CEL dialect", op.span);
-      }
-      chainDepth += 1;
-      this.checkDepth(chainDepth, op.span);
-      const right = this.parseOr(depth + 1);
-      left = {
-        _tag: "Pipe",
-        left,
-        right,
-        span: mergeSpans(left.span, right.span),
-      };
-    }
-    return left;
-  }
-
-  // 4. Logical OR: || (and 'or' in expr)
+  // 3. Logical OR: || (and 'or' in expr)
   private parseOr(depth: number): Expr {
     let left = this.parseAnd(depth);
     let chainDepth = depth;
@@ -305,9 +283,9 @@ class RecursiveDescentParser {
     return left;
   }
 
-  // 6. Relations: ==, !=, <, <=, >, >=, in, and in expr: not in, contains, startsWith, endsWith, matches
+  // 5. Relations: ==, !=, <, <=, >, >=, in, and in expr: not in, contains, startsWith, endsWith, matches
   private parseRelation(depth: number): Expr {
-    let left = this.parseRange(depth);
+    let left = this.parsePipe(depth);
     let chainDepth = depth;
     while (true) {
       const tok = this.current();
@@ -316,7 +294,7 @@ class RecursiveDescentParser {
         this.advance(); // in
         chainDepth += 1;
         this.checkDepth(chainDepth, tok.span);
-        const right = this.parseRange(depth + 1);
+        const right = this.parsePipe(depth + 1);
         left = {
           _tag: "Binary",
           op: "not in",
@@ -339,7 +317,7 @@ class RecursiveDescentParser {
         this.advance();
         chainDepth += 1;
         this.checkDepth(chainDepth, tok.span);
-        const right = this.parseRange(depth + 1);
+        const right = this.parsePipe(depth + 1);
         left = {
           _tag: "Binary",
           op,
@@ -350,6 +328,28 @@ class RecursiveDescentParser {
         continue;
       }
       break;
+    }
+    return left;
+  }
+
+  // 6. Pipe: left | right (expr only, left-associative; binds tighter than comparisons and logical ops)
+  private parsePipe(depth: number): Expr {
+    let left = this.parseRange(depth);
+    let chainDepth = depth;
+    while (this.current().kind === "Pipe") {
+      const op = this.advance();
+      if (this.dialect === "cel") {
+        this.fail("Pipe operator '|' is not supported in CEL dialect", op.span);
+      }
+      chainDepth += 1;
+      this.checkDepth(chainDepth, op.span);
+      const right = this.parseRange(depth + 1);
+      left = {
+        _tag: "Pipe",
+        left,
+        right,
+        span: mergeSpans(left.span, right.span),
+      };
     }
     return left;
   }
@@ -423,7 +423,7 @@ class RecursiveDescentParser {
     return left;
   }
 
-  // 10. Unary: !, -, and 'not' in expr
+  // 10. Unary: !, -, +, and 'not' in expr
   private parseUnary(depth: number): Expr {
     const tok = this.current();
     if (tok.kind === "Bang" || tok.kind === "Not") {
@@ -448,6 +448,20 @@ class RecursiveDescentParser {
         span: mergeSpans(tok.span, operand.span),
       };
     }
+    if (tok.kind === "Plus") {
+      if (this.dialect === "cel") {
+        this.fail("Unary '+' is not supported in CEL dialect", tok.span);
+      }
+      this.advance();
+      this.checkDepth(depth + 1, tok.span);
+      const operand = this.parseUnary(depth + 1);
+      return {
+        _tag: "Unary",
+        op: "+",
+        operand,
+        span: mergeSpans(tok.span, operand.span),
+      };
+    }
     if (this.dialect === "cel" && tok.kind === "Identifier" && tok.value === "not") {
       const next = this.peek();
       if (
@@ -466,7 +480,29 @@ class RecursiveDescentParser {
         this.fail("Operator 'not' is not supported in CEL dialect (use '!')", tok.span);
       }
     }
-    return this.parsePostfix(depth);
+    return this.parseExponentiation(depth);
+  }
+
+  // 11. Exponentiation: ** and ^ (expr only, right-associative, binds tighter than unary/multiplicative)
+  private parseExponentiation(depth: number): Expr {
+    const left = this.parsePostfix(depth);
+    const tok = this.current();
+    if (tok.kind === "StarStar" || tok.kind === "Caret") {
+      this.advance();
+      if (this.dialect === "cel") {
+        this.fail(`Operator '${tok.value}' is not supported in CEL dialect`, tok.span);
+      }
+      this.checkDepth(depth + 1, tok.span);
+      const right = this.parseUnary(depth + 1);
+      return {
+        _tag: "Binary",
+        op: "**",
+        left,
+        right,
+        span: mergeSpans(left.span, right.span),
+      };
+    }
+    return left;
   }
 
   // 11. Postfix: .prop, ?.prop, .method(args), [index], ?.[index]
@@ -502,7 +538,7 @@ class RecursiveDescentParser {
         }
 
         const prop = this.expectPropertyName();
-        if (!optional && this.current().kind === "LParen") {
+        if (!optional && prop.kind !== "BacktickIdent" && this.current().kind === "LParen") {
           const { args, endSpan } = this.parseArgList(depth + 1);
           const span = mergeSpans(expr.span, endSpan);
           expr = this.buildMethodCallOrMacro(expr, prop.value, args, span, prop.span);
@@ -522,12 +558,51 @@ class RecursiveDescentParser {
         this.advance();
         chainDepth += 1;
         this.checkDepth(chainDepth, tok.span);
-        const index = this.parseExpression(depth + 1);
+
+        // Slice without start: arr[:end] or arr[:]
+        if (this.current().kind === "Colon") {
+          const colon = this.advance();
+          if (this.dialect === "cel") {
+            this.fail("Slicing syntax is not supported in CEL dialect", colon.span);
+          }
+          const end =
+            this.current().kind !== "RBracket" ? this.parseExpression(depth + 1) : undefined;
+          const close = this.expect("RBracket", "Expected ']' after slice expression");
+          expr = {
+            _tag: "Slice",
+            object: expr,
+            ...(end !== undefined ? { end } : {}),
+            span: mergeSpans(expr.span, close.span),
+          };
+          continue;
+        }
+
+        const first = this.parseExpression(depth + 1);
+
+        // Slice with start: arr[start:end] or arr[start:]
+        if (this.current().kind === "Colon") {
+          const colon = this.advance();
+          if (this.dialect === "cel") {
+            this.fail("Slicing syntax is not supported in CEL dialect", colon.span);
+          }
+          const end =
+            this.current().kind !== "RBracket" ? this.parseExpression(depth + 1) : undefined;
+          const close = this.expect("RBracket", "Expected ']' after slice expression");
+          expr = {
+            _tag: "Slice",
+            object: expr,
+            start: first,
+            ...(end !== undefined ? { end } : {}),
+            span: mergeSpans(expr.span, close.span),
+          };
+          continue;
+        }
+
         const close = this.expect("RBracket", "Expected ']' after index expression");
         expr = {
           _tag: "Index",
           object: expr,
-          index,
+          index: first,
           optional: false,
           span: mergeSpans(expr.span, close.span),
         };
@@ -542,7 +617,10 @@ class RecursiveDescentParser {
 
   private expectPropertyName(): Token {
     const tok = this.current();
-    if (KEYWORD_AS_IDENT_KINDS.has(tok.kind)) {
+    if (
+      KEYWORD_AS_IDENT_KINDS.has(tok.kind) ||
+      (this.dialect === "cel" && tok.kind === "BacktickIdent")
+    ) {
       return this.advance();
     }
     this.fail(
@@ -790,11 +868,25 @@ class RecursiveDescentParser {
 
       case "Number": {
         this.advance();
-        const value = Number(tok.value);
+        const raw = tok.value.replaceAll("_", "");
+        const value = Number(raw);
         if (Number.isNaN(value)) {
           this.fail(`Invalid number literal '${tok.value}'`, tok.span);
         }
-        return { _tag: "NumberLiteral", value, span: tok.span };
+        const isPrefixedInt =
+          raw.length >= 2 &&
+          raw.charCodeAt(0) === 48 &&
+          (raw.charCodeAt(1) === 120 ||
+            raw.charCodeAt(1) === 88 ||
+            raw.charCodeAt(1) === 98 ||
+            raw.charCodeAt(1) === 66 ||
+            raw.charCodeAt(1) === 111 ||
+            raw.charCodeAt(1) === 79);
+        const isFloat =
+          !isPrefixedInt && (raw.includes(".") || raw.includes("e") || raw.includes("E"));
+        return isFloat
+          ? { _tag: "NumberLiteral", value, isFloat: true, span: tok.span }
+          : { _tag: "NumberLiteral", value, span: tok.span };
       }
 
       case "String":

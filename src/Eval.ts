@@ -1,5 +1,5 @@
 import { Effect, Option } from "effect";
-import type { Binary, Call, Dialect, Expr, Macro, MacroName, Member, Unary } from "./Ast.js";
+import type { Binary, Call, Dialect, Expr, Macro, MacroName, Member, Slice, Unary } from "./Ast.js";
 import {
   ExprFunctions,
   evalRegexMatch,
@@ -30,6 +30,8 @@ import {
   isTimestamp,
   toExprValue,
   typeOfValue,
+  validateDurationMillis,
+  validateTimestampMillis,
   type ExprValue,
 } from "./Value.js";
 
@@ -128,6 +130,12 @@ const containsSelf = (expr: Expr): boolean => {
       return containsSelf(expr.object);
     case "Index":
       return containsSelf(expr.object) || containsSelf(expr.index);
+    case "Slice":
+      return (
+        containsSelf(expr.object) ||
+        (expr.start !== undefined && containsSelf(expr.start)) ||
+        (expr.end !== undefined && containsSelf(expr.end))
+      );
     case "Call":
       return (
         (expr.receiver !== undefined && containsSelf(expr.receiver)) || expr.args.some(containsSelf)
@@ -161,6 +169,58 @@ const invokeFunction = <E, R>(
   return Effect.fail(new ExprEvalError({ message: `Unknown function: ${name}`, span }));
 };
 
+const isFloatExpr = (node: Expr, value: number): boolean => {
+  if (!Number.isInteger(value) || Object.is(value, -0)) {
+    return true;
+  }
+  switch (node._tag) {
+    case "NumberLiteral":
+      return node.isFloat === true;
+    case "Unary":
+      return (node.op === "-" || node.op === "+") && isFloatExpr(node.operand, value);
+    case "Call":
+      if (node.callee === "double" || node.callee === "float") {
+        return true;
+      }
+      if (node.callee === "dyn" && node.args.length === 1) {
+        return isFloatExpr(node.args[0]!, value);
+      }
+      return false;
+    case "Binary":
+      if (
+        node.op === "+" ||
+        node.op === "-" ||
+        node.op === "*" ||
+        node.op === "/" ||
+        node.op === "**"
+      ) {
+        return isFloatExpr(node.left, 0) || isFloatExpr(node.right, 0);
+      }
+      return false;
+    default:
+      return false;
+  }
+};
+
+type EvalBoolOutcome =
+  | { readonly ok: true; readonly value: boolean }
+  | { readonly ok: false; readonly error: ExprEvalError };
+
+const tryEvalBool = <E, R>(
+  expr: Expr,
+  context: string,
+  scope: EvalScope,
+  state: EvalState<E, R>,
+): Effect.Effect<EvalBoolOutcome, ExprLimitError | E, R> =>
+  evalNode(expr, scope, state).pipe(
+    Effect.flatMap((v) => expectBoolean(v, context, expr.span)),
+    Effect.map((value): EvalBoolOutcome => ({ ok: true, value })),
+    Effect.catchIf(
+      (err): err is ExprEvalError => err instanceof ExprEvalError,
+      (error) => Effect.succeed<EvalBoolOutcome>({ ok: false, error }),
+    ),
+  );
+
 const evalUnary = <E, R>(
   node: Unary,
   scope: EvalScope,
@@ -172,11 +232,22 @@ const evalUnary = <E, R>(
       const boolVal = yield* expectBoolean(val, "Unary '!'", node.span);
       return !boolVal;
     }
+    if (node.op === "+") {
+      if (typeof val === "number") {
+        return val;
+      }
+      return yield* Effect.fail(
+        new ExprEvalError({
+          message: `Unary '+' expects number, got ${typeOfValue(val)}`,
+          span: node.span,
+        }),
+      );
+    }
     if (typeof val === "number") {
       return -val;
     }
     if (isDuration(val)) {
-      return { _tag: "Duration", millis: -val.millis };
+      return yield* validateDurationMillis(-val.millis, node.span);
     }
     return yield* Effect.fail(
       new ExprEvalError({
@@ -196,6 +267,9 @@ const evalMembership = (
   }
   if (isExprRecord(haystack)) {
     if (typeof needle !== "string") {
+      if (Object.keys(haystack).length === 0) {
+        return Effect.succeed(false);
+      }
       return Effect.fail(
         new ExprEvalError({
           message: `Operator 'in' on map expects string key, got ${typeOfValue(needle)}`,
@@ -235,6 +309,24 @@ const evalBinary = <E, R>(
   Effect.gen(function* () {
     // Short-circuit operators
     if (node.op === "&&") {
+      if (state.dialect === "cel") {
+        const leftRes = yield* tryEvalBool(node.left, "Operator '&&'", scope, state);
+        if (leftRes.ok) {
+          if (!leftRes.value) {
+            return false;
+          }
+          return yield* expectBoolean(
+            yield* evalNode(node.right, scope, state),
+            "Operator '&&'",
+            node.right.span,
+          );
+        }
+        const rightRes = yield* tryEvalBool(node.right, "Operator '&&'", scope, state);
+        if (rightRes.ok && !rightRes.value) {
+          return false;
+        }
+        return yield* Effect.fail(leftRes.error);
+      }
       const left = yield* expectBoolean(
         yield* evalNode(node.left, scope, state),
         "Operator '&&'",
@@ -251,6 +343,24 @@ const evalBinary = <E, R>(
     }
 
     if (node.op === "||") {
+      if (state.dialect === "cel") {
+        const leftRes = yield* tryEvalBool(node.left, "Operator '||'", scope, state);
+        if (leftRes.ok) {
+          if (leftRes.value) {
+            return true;
+          }
+          return yield* expectBoolean(
+            yield* evalNode(node.right, scope, state),
+            "Operator '||'",
+            node.right.span,
+          );
+        }
+        const rightRes = yield* tryEvalBool(node.right, "Operator '||'", scope, state);
+        if (rightRes.ok && rightRes.value) {
+          return true;
+        }
+        return yield* Effect.fail(leftRes.error);
+      }
       const left = yield* expectBoolean(
         yield* evalNode(node.left, scope, state),
         "Operator '||'",
@@ -283,12 +393,40 @@ const evalBinary = <E, R>(
       case "!=":
         return !deepEqual(left, right);
       case "<":
+        if (
+          typeof left === "number" &&
+          typeof right === "number" &&
+          (Number.isNaN(left) || Number.isNaN(right))
+        ) {
+          return false;
+        }
         return (yield* compareValues(left, right, node.span)) < 0;
       case "<=":
+        if (
+          typeof left === "number" &&
+          typeof right === "number" &&
+          (Number.isNaN(left) || Number.isNaN(right))
+        ) {
+          return false;
+        }
         return (yield* compareValues(left, right, node.span)) <= 0;
       case ">":
+        if (
+          typeof left === "number" &&
+          typeof right === "number" &&
+          (Number.isNaN(left) || Number.isNaN(right))
+        ) {
+          return false;
+        }
         return (yield* compareValues(left, right, node.span)) > 0;
       case ">=":
+        if (
+          typeof left === "number" &&
+          typeof right === "number" &&
+          (Number.isNaN(left) || Number.isNaN(right))
+        ) {
+          return false;
+        }
         return (yield* compareValues(left, right, node.span)) >= 0;
       case "in":
         return yield* evalMembership(left, right, node.span);
@@ -354,13 +492,13 @@ const evalBinary = <E, R>(
           return [...left, ...right];
         }
         if (isTimestamp(left) && isDuration(right)) {
-          return new Date(left.getTime() + right.millis);
+          return yield* validateTimestampMillis(left.getTime() + right.millis, node.span);
         }
         if (isDuration(left) && isTimestamp(right)) {
-          return new Date(left.millis + right.getTime());
+          return yield* validateTimestampMillis(left.millis + right.getTime(), node.span);
         }
         if (isDuration(left) && isDuration(right)) {
-          return { _tag: "Duration", millis: left.millis + right.millis };
+          return yield* validateDurationMillis(left.millis + right.millis, node.span);
         }
         return yield* Effect.fail(
           new ExprEvalError({
@@ -374,13 +512,13 @@ const evalBinary = <E, R>(
           return left - right;
         }
         if (isTimestamp(left) && isTimestamp(right)) {
-          return { _tag: "Duration", millis: left.getTime() - right.getTime() };
+          return yield* validateDurationMillis(left.getTime() - right.getTime(), node.span);
         }
         if (isTimestamp(left) && isDuration(right)) {
-          return new Date(left.getTime() - right.millis);
+          return yield* validateTimestampMillis(left.getTime() - right.millis, node.span);
         }
         if (isDuration(left) && isDuration(right)) {
-          return { _tag: "Duration", millis: left.millis - right.millis };
+          return yield* validateDurationMillis(left.millis - right.millis, node.span);
         }
         return yield* Effect.fail(
           new ExprEvalError({
@@ -394,10 +532,10 @@ const evalBinary = <E, R>(
           return left * right;
         }
         if (isDuration(left) && typeof right === "number") {
-          return { _tag: "Duration", millis: left.millis * right };
+          return yield* validateDurationMillis(left.millis * right, node.span);
         }
         if (typeof left === "number" && isDuration(right)) {
-          return { _tag: "Duration", millis: left * right.millis };
+          return yield* validateDurationMillis(left * right.millis, node.span);
         }
         return yield* Effect.fail(
           new ExprEvalError({
@@ -409,6 +547,9 @@ const evalBinary = <E, R>(
       case "/": {
         if (typeof left === "number" && typeof right === "number") {
           if (right === 0) {
+            if (isFloatExpr(node.left, left) || isFloatExpr(node.right, right)) {
+              return left / right;
+            }
             return yield* Effect.fail(
               new ExprEvalError({ message: "Division by zero", span: node.span }),
             );
@@ -424,6 +565,17 @@ const evalBinary = <E, R>(
       }
       case "%": {
         if (typeof left === "number" && typeof right === "number") {
+          if (
+            state.dialect === "cel" &&
+            (isFloatExpr(node.left, left) || isFloatExpr(node.right, right))
+          ) {
+            return yield* Effect.fail(
+              new ExprEvalError({
+                message: "Operator '%' does not support floating-point operands",
+                span: node.span,
+              }),
+            );
+          }
           if (right === 0) {
             return yield* Effect.fail(
               new ExprEvalError({ message: "Modulo by zero", span: node.span }),
@@ -434,6 +586,17 @@ const evalBinary = <E, R>(
         return yield* Effect.fail(
           new ExprEvalError({
             message: `Operator '%' expects numbers, got ${typeOfValue(left)} and ${typeOfValue(right)}`,
+            span: node.span,
+          }),
+        );
+      }
+      case "**": {
+        if (typeof left === "number" && typeof right === "number") {
+          return left ** right;
+        }
+        return yield* Effect.fail(
+          new ExprEvalError({
+            message: `Operator '**' expects numbers, got ${typeOfValue(left)} and ${typeOfValue(right)}`,
             span: node.span,
           }),
         );
@@ -466,6 +629,77 @@ const evalBinary = <E, R>(
     }
   });
 
+const accessProperty = (
+  obj: ExprValue,
+  property: string,
+  optional: boolean,
+  span: SourceSpan,
+): Effect.Effect<ExprValue, ExprEvalError> => {
+  if (isBlockedProperty(property)) {
+    return Effect.fail(
+      new ExprEvalError({
+        message: `Access to forbidden property '${property}'`,
+        span,
+      }),
+    );
+  }
+  if (obj === null) {
+    if (optional) {
+      return Effect.succeed(null);
+    }
+    return Effect.fail(
+      new ExprEvalError({
+        message: `Cannot access property '${property}' on null`,
+        span,
+      }),
+    );
+  }
+  if (isExprRecord(obj)) {
+    if (Object.hasOwn(obj, property)) {
+      return Effect.succeed(obj[property]!);
+    }
+    if (optional) {
+      return Effect.succeed(null);
+    }
+    return Effect.fail(
+      new ExprEvalError({
+        message: `Property '${property}' not found`,
+        span,
+      }),
+    );
+  }
+  return Effect.fail(
+    new ExprEvalError({
+      message: `Cannot access property '${property}' on ${typeOfValue(obj)}`,
+      span,
+    }),
+  );
+};
+
+const collectQualifiedChain = (
+  node: Member,
+): { readonly parts: Array<string>; readonly spans: Array<SourceSpan> } | undefined => {
+  const parts: Array<string> = [];
+  const spans: Array<SourceSpan> = [];
+  let cur: Expr = node;
+  while (cur._tag === "Member") {
+    if (cur.optional) {
+      return undefined;
+    }
+    parts.push(cur.property);
+    spans.push(cur.span);
+    cur = cur.object;
+  }
+  if (cur._tag !== "Identifier") {
+    return undefined;
+  }
+  parts.push(cur.name);
+  spans.push(cur.span);
+  parts.reverse();
+  spans.reverse();
+  return { parts, spans };
+};
+
 const evalMember = <E, R>(
   node: Member,
   scope: EvalScope,
@@ -480,38 +714,38 @@ const evalMember = <E, R>(
         }),
       );
     }
+
+    // Qualified identifier resolution: longest-prefix dotted key lookup in context (CEL)
+    if (state.context !== undefined) {
+      const chain = collectQualifiedChain(node);
+      if (chain !== undefined) {
+        for (let i = 0; i < chain.parts.length; i++) {
+          if (isBlockedProperty(chain.parts[i]!)) {
+            return yield* Effect.fail(
+              new ExprEvalError({
+                message: `Access to forbidden property '${chain.parts[i]!}'`,
+                span: chain.spans[i],
+              }),
+            );
+          }
+        }
+        if (!scope.bindings.has(chain.parts[0]!)) {
+          for (let prefixLen = chain.parts.length; prefixLen >= 2; prefixLen--) {
+            const candidate = chain.parts.slice(0, prefixLen).join(".");
+            if (Object.hasOwn(state.context, candidate)) {
+              let value = yield* toExprValue(state.context[candidate], chain.spans[prefixLen - 1]);
+              for (let j = prefixLen; j < chain.parts.length; j++) {
+                value = yield* accessProperty(value, chain.parts[j]!, false, chain.spans[j]!);
+              }
+              return value;
+            }
+          }
+        }
+      }
+    }
+
     const obj = yield* evalNode(node.object, scope, state);
-    if (obj === null) {
-      if (node.optional) {
-        return null;
-      }
-      return yield* Effect.fail(
-        new ExprEvalError({
-          message: `Cannot access property '${node.property}' on null`,
-          span: node.span,
-        }),
-      );
-    }
-    if (isExprRecord(obj)) {
-      if (Object.hasOwn(obj, node.property)) {
-        return obj[node.property]!;
-      }
-      if (node.optional) {
-        return null;
-      }
-      return yield* Effect.fail(
-        new ExprEvalError({
-          message: `Property '${node.property}' not found`,
-          span: node.span,
-        }),
-      );
-    }
-    return yield* Effect.fail(
-      new ExprEvalError({
-        message: `Cannot access property '${node.property}' on ${typeOfValue(obj)}`,
-        span: node.span,
-      }),
-    );
+    return yield* accessProperty(obj, node.property, node.optional, node.span);
   });
 
 const evalCall = <E, R>(
@@ -617,30 +851,70 @@ const evalCollectionMacro = <E, R>(
 
     switch (name) {
       case "all": {
+        let firstErr: ExprEvalError | undefined = undefined;
         for (const item of items) {
           const childScope = withBinding(scope, variable, item);
-          const pred = yield* expectBoolean(
-            yield* evalNode(predicate, childScope, state),
-            "Macro 'all' predicate",
-            predicate.span,
-          );
-          if (!pred) {
-            return false;
+          if (state.dialect === "cel") {
+            const outcome = yield* tryEvalBool(
+              predicate,
+              "Macro 'all' predicate",
+              childScope,
+              state,
+            );
+            if (outcome.ok) {
+              if (!outcome.value) {
+                return false;
+              }
+            } else if (firstErr === undefined) {
+              firstErr = outcome.error;
+            }
+          } else {
+            const pred = yield* expectBoolean(
+              yield* evalNode(predicate, childScope, state),
+              "Macro 'all' predicate",
+              predicate.span,
+            );
+            if (!pred) {
+              return false;
+            }
           }
+        }
+        if (firstErr !== undefined) {
+          return yield* Effect.fail(firstErr);
         }
         return true;
       }
       case "exists": {
+        let firstErr: ExprEvalError | undefined = undefined;
         for (const item of items) {
           const childScope = withBinding(scope, variable, item);
-          const pred = yield* expectBoolean(
-            yield* evalNode(predicate, childScope, state),
-            "Macro 'exists' predicate",
-            predicate.span,
-          );
-          if (pred) {
-            return true;
+          if (state.dialect === "cel") {
+            const outcome = yield* tryEvalBool(
+              predicate,
+              "Macro 'exists' predicate",
+              childScope,
+              state,
+            );
+            if (outcome.ok) {
+              if (outcome.value) {
+                return true;
+              }
+            } else if (firstErr === undefined) {
+              firstErr = outcome.error;
+            }
+          } else {
+            const pred = yield* expectBoolean(
+              yield* evalNode(predicate, childScope, state),
+              "Macro 'exists' predicate",
+              predicate.span,
+            );
+            if (pred) {
+              return true;
+            }
           }
+        }
+        if (firstErr !== undefined) {
+          return yield* Effect.fail(firstErr);
         }
         return false;
       }
@@ -655,9 +929,6 @@ const evalCollectionMacro = <E, R>(
           );
           if (pred) {
             count += 1;
-            if (count > 1) {
-              return false;
-            }
           }
         }
         return count === 1;
@@ -954,6 +1225,51 @@ const evalNode = <E, R>(
           }),
         );
       }
+      case "Slice": {
+        const obj = yield* evalNode(node.object, scope, state);
+        let startIdx: number | undefined = undefined;
+        if (node.start !== undefined) {
+          const s = yield* evalNode(node.start, scope, state);
+          if (typeof s !== "number" || !Number.isInteger(s)) {
+            return yield* Effect.fail(
+              new ExprEvalError({
+                message: `Slice start index must be an integer, got ${typeOfValue(s)}`,
+                span: node.start.span,
+              }),
+            );
+          }
+          startIdx = s;
+        }
+        let endIdx: number | undefined = undefined;
+        if (node.end !== undefined) {
+          const e = yield* evalNode(node.end, scope, state);
+          if (typeof e !== "number" || !Number.isInteger(e)) {
+            return yield* Effect.fail(
+              new ExprEvalError({
+                message: `Slice end index must be an integer, got ${typeOfValue(e)}`,
+                span: node.end.span,
+              }),
+            );
+          }
+          endIdx = e;
+        }
+        if (Array.isArray(obj)) {
+          const sliced = obj.slice(startIdx, endIdx);
+          yield* checkCollectionSize(sliced.length, state.limits, node.span);
+          return sliced;
+        }
+        if (typeof obj === "string") {
+          const sliced = obj.slice(startIdx, endIdx);
+          yield* checkStringLength(sliced.length, state.limits, node.span);
+          return sliced;
+        }
+        return yield* Effect.fail(
+          new ExprEvalError({
+            message: `Cannot slice ${typeOfValue(obj)}`,
+            span: node.span,
+          }),
+        );
+      }
       case "Call":
         return yield* evalCall(node, scope, state);
       case "List": {
@@ -1182,6 +1498,12 @@ const isFullyKnown = (
         isFullyKnown(node.object, known, bound, hasSelf) &&
         isFullyKnown(node.index, known, bound, hasSelf)
       );
+    case "Slice":
+      return (
+        isFullyKnown(node.object, known, bound, hasSelf) &&
+        (node.start === undefined || isFullyKnown(node.start, known, bound, hasSelf)) &&
+        (node.end === undefined || isFullyKnown(node.end, known, bound, hasSelf))
+      );
     case "Call": {
       // Do not fold clock-dependent calls
       if (node.callee === "now") {
@@ -1342,6 +1664,18 @@ const partialNode = (
         const object = yield* partialNode(node.object, known, bound, state);
         const index = yield* partialNode(node.index, known, bound, state);
         return { ...node, object, index };
+      }
+
+      case "Slice": {
+        const object = yield* partialNode(node.object, known, bound, state);
+        const start =
+          node.start !== undefined
+            ? yield* partialNode(node.start, known, bound, state)
+            : undefined;
+        const end =
+          node.end !== undefined ? yield* partialNode(node.end, known, bound, state) : undefined;
+        const sliceNode: Slice = { ...node, object, start, end };
+        return sliceNode;
       }
 
       case "Call": {

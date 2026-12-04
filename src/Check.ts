@@ -437,6 +437,8 @@ export const checkAst = (
         case "contains":
         case "startsWith":
         case "endsWith":
+        case "hasPrefix":
+        case "hasSuffix":
         case "matches": {
           if (requireArity(2)) {
             checkArg(0, stringType);
@@ -448,18 +450,48 @@ export const checkAst = (
         case "lower":
         case "lowerAscii":
         case "upper":
-        case "upperAscii":
-        case "trim": {
+        case "upperAscii": {
           if (requireArity(1)) {
             checkArg(0, stringType);
           }
           return stringType;
         }
 
-        case "split": {
+        case "trim": {
+          if (requireArity(1, 2)) {
+            checkArg(0, stringType);
+            if (argTypes.length === 2) {
+              checkArg(1, stringType);
+            }
+          }
+          return stringType;
+        }
+
+        case "trimPrefix":
+        case "trimSuffix": {
           if (requireArity(2)) {
             checkArg(0, stringType);
             checkArg(1, stringType);
+          }
+          return stringType;
+        }
+
+        case "repeat": {
+          if (requireArity(2)) {
+            checkArg(0, stringType);
+            checkArg(1, numberType);
+          }
+          return stringType;
+        }
+
+        case "split":
+        case "splitAfter": {
+          if (requireArity(2, 3)) {
+            checkArg(0, stringType);
+            checkArg(1, stringType);
+            if (argTypes.length === 3) {
+              checkArg(2, numberType);
+            }
           }
           return listType(stringType);
         }
@@ -475,22 +507,26 @@ export const checkAst = (
         }
 
         case "replace": {
-          if (requireArity(3)) {
+          if (requireArity(3, 4)) {
             checkArg(0, stringType);
             checkArg(1, stringType);
             checkArg(2, stringType);
+            if (argTypes.length === 4) {
+              checkArg(3, numberType);
+            }
           }
           return stringType;
         }
 
-        case "indexOf": {
+        case "indexOf":
+        case "lastIndexOf": {
           if (requireArity(2)) {
             const target = widenLiteral(argTypes[0]!);
             if (target._tag === "String") {
               checkArg(1, stringType);
             } else if (target._tag !== "Any" && target._tag !== "List") {
               report(
-                `Function "indexOf" requires a string or list, got ${formatType(target)}`,
+                `Function "${callee}" requires a string or list, got ${formatType(target)}`,
                 argSpans[0] ?? span,
                 "string | list",
                 formatType(target),
@@ -569,21 +605,42 @@ export const checkAst = (
         }
 
         case "concat": {
-          if (requireArity(2)) {
-            const a = argTypes[0]!;
-            const b = argTypes[1]!;
-            checkArg(0, listType(anyType));
-            checkArg(1, listType(anyType));
-            if (a._tag === "List" && b._tag === "List") {
-              return listType(combineTypes(a.element, b.element));
+          if (argTypes.length < 2) {
+            report(
+              `Function "concat" expects at least 2 argument(s), got ${argTypes.length}`,
+              span,
+              ">= 2",
+              String(argTypes.length),
+            );
+            return listType(anyType);
+          }
+          let combinedElement: ExprType | undefined;
+          let allLists = true;
+          for (let i = 0; i < argTypes.length; i++) {
+            checkArg(i, listType(anyType));
+            const arg = argTypes[i]!;
+            if (arg._tag === "List") {
+              combinedElement =
+                combinedElement === undefined
+                  ? arg.element
+                  : combineTypes(combinedElement, arg.element);
+            } else {
+              allLists = false;
             }
           }
-          return listType(anyType);
+          return listType(allLists && combinedElement !== undefined ? combinedElement : anyType);
+        }
+
+        case "count": {
+          if (requireArity(1)) {
+            checkArg(0, listType(anyType));
+          }
+          return numberType;
         }
 
         case "reverse":
-        case "sort":
-        case "unique": {
+        case "unique":
+        case "uniq": {
           if (requireArity(1)) {
             const target = argTypes[0]!;
             checkArg(0, listType(anyType));
@@ -594,10 +651,40 @@ export const checkAst = (
           return listType(anyType);
         }
 
-        case "flatten": {
-          if (requireArity(1)) {
+        case "sort": {
+          if (requireArity(1, 2)) {
             const target = argTypes[0]!;
             checkArg(0, listType(anyType));
+            if (argTypes.length === 2) {
+              checkArg(1, stringType);
+            }
+            if (target._tag === "List") {
+              return target;
+            }
+          }
+          return listType(anyType);
+        }
+
+        case "take": {
+          if (requireArity(2)) {
+            const target = argTypes[0]!;
+            checkArg(0, listType(anyType));
+            checkArg(1, numberType);
+            if (target._tag === "List") {
+              return target;
+            }
+          }
+          return listType(anyType);
+        }
+
+        case "flatten": {
+          if (requireArity(1, 2)) {
+            const target = argTypes[0]!;
+            checkArg(0, listType(anyType));
+            if (argTypes.length === 2) {
+              checkArg(1, numberType);
+              return listType(anyType);
+            }
             if (target._tag === "List" && target.element._tag === "List") {
               return listType(target.element.element);
             }
@@ -652,12 +739,17 @@ export const checkAst = (
         }
 
         case "sum":
-        case "mean": {
+        case "mean":
+        case "median": {
           if (requireArity(1)) {
             checkArg(0, listType(numberType));
           }
           return numberType;
         }
+
+        case "dyn":
+          requireArity(1);
+          return anyType;
 
         case "int":
         case "double":
@@ -684,6 +776,16 @@ export const checkAst = (
           return timestampType;
         }
 
+        case "date": {
+          if (requireArity(1, 2)) {
+            checkArg(0, stringType);
+            if (argTypes.length === 2) {
+              checkArg(1, stringType);
+            }
+          }
+          return timestampType;
+        }
+
         case "duration": {
           if (requireArity(1)) {
             checkArg(0, unionType([stringType, numberType, durationType]));
@@ -697,9 +799,15 @@ export const checkAst = (
 
         case "getFullYear":
         case "getMonth":
-        case "getDate": {
-          if (requireArity(1)) {
+        case "getDate":
+        case "getDayOfMonth":
+        case "getDayOfWeek":
+        case "getDayOfYear": {
+          if (requireArity(1, 2)) {
             checkArg(0, timestampType);
+            if (argTypes.length === 2) {
+              checkArg(1, stringType);
+            }
           }
           return numberType;
         }
@@ -708,8 +816,13 @@ export const checkAst = (
         case "getMinutes":
         case "getSeconds":
         case "getMilliseconds": {
-          if (requireArity(1)) {
-            checkArg(0, unionType([timestampType, durationType]));
+          if (requireArity(1, 2)) {
+            if (argTypes.length === 2) {
+              checkArg(0, timestampType);
+              checkArg(1, stringType);
+            } else {
+              checkArg(0, unionType([timestampType, durationType]));
+            }
           }
           return numberType;
         }
@@ -870,6 +983,15 @@ export const checkAst = (
               `Unary "!" requires a boolean operand`,
             );
             return booleanType;
+          }
+          if (node.op === "+") {
+            expectAssignable(
+              operandType,
+              numberType,
+              node.operand.span,
+              `Unary "+" requires a number operand`,
+            );
+            return operandType._tag === "Any" ? anyType : numberType;
           }
           // Unary "-"
           if (
@@ -1067,6 +1189,21 @@ export const checkAst = (
               );
               return numberType;
 
+            case "**":
+              expectAssignable(
+                leftType,
+                numberType,
+                node.left.span,
+                `Operator "${node.op}" requires number operands`,
+              );
+              expectAssignable(
+                rightType,
+                numberType,
+                node.right.span,
+                `Operator "${node.op}" requires number operands`,
+              );
+              return leftType._tag === "Any" || rightType._tag === "Any" ? anyType : numberType;
+
             case "in":
             case "not in": {
               const wr = widenLiteral(rightType);
@@ -1225,6 +1362,41 @@ export const checkAst = (
           }
 
           return node.optional ? makeNullable(result) : result;
+        }
+
+        case "Slice": {
+          const objType = infer(node.object, scope);
+          if (node.start !== undefined) {
+            const startType = infer(node.start, scope);
+            expectAssignable(
+              startType,
+              numberType,
+              node.start.span,
+              `Slice start index must be number`,
+            );
+          }
+          if (node.end !== undefined) {
+            const endType = infer(node.end, scope);
+            expectAssignable(endType, numberType, node.end.span, `Slice end index must be number`);
+          }
+
+          const target = widenLiteral(objType);
+          if (target._tag === "Any") {
+            return anyType;
+          }
+          if (target._tag === "String") {
+            return stringType;
+          }
+          if (target._tag === "List") {
+            return target;
+          }
+          report(
+            `Cannot slice type ${formatType(objType)}`,
+            node.span,
+            "list | string",
+            formatType(objType),
+          );
+          return anyType;
         }
 
         case "Call": {

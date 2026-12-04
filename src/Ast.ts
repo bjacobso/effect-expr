@@ -2,7 +2,7 @@ import type { SourceSpan } from "./Diagnostic.js";
 
 export type Dialect = "cel" | "expr";
 
-export type UnaryOp = "!" | "-";
+export type UnaryOp = "!" | "-" | "+";
 
 export type BinaryOp =
   | "||"
@@ -25,6 +25,7 @@ export type BinaryOp =
   | "*"
   | "/"
   | "%"
+  | "**"
   | "..";
 
 export type MacroName =
@@ -53,6 +54,7 @@ export interface BooleanLiteral {
 export interface NumberLiteral {
   readonly _tag: "NumberLiteral";
   readonly value: number;
+  readonly isFloat?: boolean | undefined;
   readonly span: SourceSpan;
 }
 
@@ -112,6 +114,14 @@ export interface Index {
   readonly span: SourceSpan;
 }
 
+export interface Slice {
+  readonly _tag: "Slice";
+  readonly object: Expr;
+  readonly start?: Expr | undefined;
+  readonly end?: Expr | undefined;
+  readonly span: SourceSpan;
+}
+
 export interface Call {
   readonly _tag: "Call";
   readonly callee: string;
@@ -166,6 +176,7 @@ export type Expr =
   | Conditional
   | Member
   | Index
+  | Slice
   | Call
   | List
   | MapExpr

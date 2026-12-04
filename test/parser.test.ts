@@ -136,6 +136,76 @@ describe("Lexer", () => {
       expect(err.max).toBe(5);
     }
   });
+
+  it("tokenizes underscore separators, binary, and octal numbers", () => {
+    const tokens = Effect.runSync(tokenize("1_000 3.14_15 0xFF_FF 0b1010 0B1111_0000 0o77 0O1_0"));
+    const nums = tokens.filter((t) => t.kind === "Number");
+    expect(nums.map((t) => t.value)).toEqual([
+      "1_000",
+      "3.14_15",
+      "0xFF_FF",
+      "0b1010",
+      "0B1111_0000",
+      "0o77",
+      "0O1_0",
+    ]);
+    expect(parseErr("0b")._tag).toBe("ExprParseError");
+    expect(parseErr("0o")._tag).toBe("ExprParseError");
+  });
+
+  it("tokenizes triple-quoted strings, raw strings, and full CEL escapes", () => {
+    const tokens = Effect.runSync(
+      tokenize(`'''hello''' """world""" r"""""" r'''''' R'''a\\nb''' R"""c\\td"""`, {
+        dialect: "cel",
+      }),
+    );
+    const strs = tokens.filter((t) => t.kind === "String").map((t) => t.value);
+    expect(strs).toEqual(["hello", "world", "", "", String.raw`a\nb`, String.raw`c\td`]);
+
+    // Line-ending normalization in multiline strings vs escaped \r\n
+    expect(parseOk("'''a\r\nb\rc'''", { dialect: "cel" })).toMatchObject({
+      _tag: "StringLiteral",
+      value: "a\nb\nc",
+    });
+    expect(parseOk("r'''a\r\nb\rc'''", { dialect: "cel" })).toMatchObject({
+      _tag: "StringLiteral",
+      value: "a\nb\nc",
+    });
+    expect(parseOk(String.raw`''' \r\n '''`, { dialect: "cel" })).toMatchObject({
+      _tag: "StringLiteral",
+      value: " \r\n ",
+    });
+
+    // Full CEL escape sequences
+    expect(
+      parseOk(String.raw`"\a\b\f\n\r\t\v\"\'\`\\\?\x41\X42\u0043\U0001f431\000\012\177"`, {
+        dialect: "cel",
+      }),
+    ).toMatchObject({
+      _tag: "StringLiteral",
+      value: "\x07\b\f\n\r\t\v\"'`\\?ABC🐱\x00\x0a\x7f",
+    });
+
+    // Invalid CEL escapes
+    expect(parseErr(String.raw`"\x4"`, { dialect: "cel" })._tag).toBe("ExprParseError");
+    expect(parseErr(String.raw`"\xZZ"`, { dialect: "cel" })._tag).toBe("ExprParseError");
+    expect(parseErr(String.raw`"\uD800"`, { dialect: "cel" })._tag).toBe("ExprParseError");
+    expect(parseErr(String.raw`"\U00110000"`, { dialect: "cel" })._tag).toBe("ExprParseError");
+    expect(parseErr(String.raw`"\0"`, { dialect: "cel" })._tag).toBe("ExprParseError");
+    expect(parseErr(String.raw`"\400"`, { dialect: "cel" })._tag).toBe("ExprParseError");
+  });
+
+  it("tokenizes backticks as raw strings in expr and quoted identifiers in CEL", () => {
+    expect(parseOk("`hello\\nworld`", { dialect: "expr" })).toMatchObject({
+      _tag: "StringLiteral",
+      value: String.raw`hello\nworld`,
+    });
+    expect(parseOk("`line1\nline2`", { dialect: "expr" })).toMatchObject({
+      _tag: "StringLiteral",
+      value: "line1\nline2",
+    });
+    expect(parseErr("`standalone`", { dialect: "cel" })._tag).toBe("ExprParseError");
+  });
 });
 
 describe("Parser — shared syntax (both dialects)", () => {
@@ -345,11 +415,66 @@ describe("Parser — CEL dialect", () => {
       "a or b",
       "not a",
       "a not in list",
+      "+5",
+      "2 ** 3",
+      "2 ^ 3",
+      "arr[1:3]",
+      "arr[:2]",
     ];
     for (const src of exprOnlyCases) {
       const err = parseErr(src, { dialect: "cel" });
       expect(err._tag, `Expected ExprParseError for CEL input: ${src}`).toBe("ExprParseError");
     }
+  });
+
+  it("sets isFloat on float/scientific NumberLiterals and omits it on integers", () => {
+    expect(parseOk("0.0", { dialect: "cel" })).toMatchObject({
+      _tag: "NumberLiteral",
+      value: 0,
+      isFloat: true,
+    });
+    expect(parseOk("1e2", { dialect: "cel" })).toMatchObject({
+      _tag: "NumberLiteral",
+      value: 100,
+      isFloat: true,
+    });
+    expect(parseOk(".5", { dialect: "cel" })).toMatchObject({
+      _tag: "NumberLiteral",
+      value: 0.5,
+      isFloat: true,
+    });
+    const intNode = parseOk("0", { dialect: "cel" });
+    expect(intNode._tag === "NumberLiteral" && intNode.isFloat).toBeUndefined();
+    const hexNode = parseOk("0x1e", { dialect: "cel" });
+    expect(hexNode._tag === "NumberLiteral" && hexNode.isFloat).toBeUndefined();
+  });
+
+  it("parses backtick-quoted field identifiers and reserved receiver function names in CEL", () => {
+    expect(parseOk("{'/api/v1': true}.`/api/v1`", { dialect: "cel" })).toMatchObject({
+      _tag: "Member",
+      property: "/api/v1",
+      optional: false,
+    });
+    expect(
+      parseOk("has({'content-type': 'json'}.`content-type`)", { dialect: "cel" }),
+    ).toMatchObject({
+      _tag: "Macro",
+      name: "has",
+      target: { _tag: "Member", property: "content-type" },
+      predicate: { _tag: "StringLiteral", value: "content-type" },
+    });
+    expect(parseOk("a.as() || true", { dialect: "cel" })).toMatchObject({
+      _tag: "Binary",
+      op: "||",
+      left: { _tag: "Call", callee: "as", receiver: { _tag: "Identifier", name: "a" }, args: [] },
+      right: { _tag: "BooleanLiteral", value: true },
+    });
+    expect(parseOk("a.in()", { dialect: "cel" })).toMatchObject({
+      _tag: "Call",
+      callee: "in",
+      receiver: { _tag: "Identifier", name: "a" },
+      args: [],
+    });
   });
 });
 
@@ -480,6 +605,112 @@ describe("Parser — expr dialect", () => {
       predicate: { _tag: "Binary", op: ">" },
       transform: { _tag: "Binary", op: "*" },
     });
+  });
+
+  it("parses unary +, exponentiation (** and ^), pipe precedence, and slicing in expr dialect", () => {
+    // Unary +
+    expect(parseOk("+5")).toMatchObject({
+      _tag: "Unary",
+      op: "+",
+      operand: { _tag: "NumberLiteral", value: 5 },
+    });
+
+    // Exponentiation: right-associative, tighter than * and unary -
+    expect(parseOk("2 ** 3 ** 2")).toMatchObject({
+      _tag: "Binary",
+      op: "**",
+      left: { _tag: "NumberLiteral", value: 2 },
+      right: {
+        _tag: "Binary",
+        op: "**",
+        left: { _tag: "NumberLiteral", value: 3 },
+        right: { _tag: "NumberLiteral", value: 2 },
+      },
+    });
+    expect(parseOk("2 ^ 3")).toMatchObject({ _tag: "Binary", op: "**" });
+    expect(parseOk("3 * 2 ** 3")).toMatchObject({
+      _tag: "Binary",
+      op: "*",
+      left: { _tag: "NumberLiteral", value: 3 },
+      right: { _tag: "Binary", op: "**" },
+    });
+    expect(parseOk("-2 ** 2")).toMatchObject({
+      _tag: "Unary",
+      op: "-",
+      operand: { _tag: "Binary", op: "**" },
+    });
+    expect(parseOk("2 ** -3")).toMatchObject({
+      _tag: "Binary",
+      op: "**",
+      left: { _tag: "NumberLiteral", value: 2 },
+      right: { _tag: "Unary", op: "-", operand: { _tag: "NumberLiteral", value: 3 } },
+    });
+
+    // Pipe precedence: tighter than comparisons, looser than range/arithmetic
+    expect(parseOk("[1, 2, 3] | len() == 3")).toMatchObject({
+      _tag: "Binary",
+      op: "==",
+      left: { _tag: "Pipe", left: { _tag: "List" }, right: { _tag: "Call", callee: "len" } },
+      right: { _tag: "NumberLiteral", value: 3 },
+    });
+    expect(parseOk("5 | # * 2 + 1")).toMatchObject({
+      _tag: "Pipe",
+      left: { _tag: "NumberLiteral", value: 5 },
+      right: { _tag: "Binary", op: "+" },
+    });
+    expect(parseOk("1..5 | sum()")).toMatchObject({
+      _tag: "Pipe",
+      left: { _tag: "Binary", op: ".." },
+      right: { _tag: "Call", callee: "sum" },
+    });
+
+    // Slicing
+    expect(parseOk("arr[1:3]")).toMatchObject({
+      _tag: "Slice",
+      object: { _tag: "Identifier", name: "arr" },
+      start: { _tag: "NumberLiteral", value: 1 },
+      end: { _tag: "NumberLiteral", value: 3 },
+    });
+    const sliceToEnd = parseOk("arr[:2]");
+    expect(sliceToEnd).toMatchObject({
+      _tag: "Slice",
+      end: { _tag: "NumberLiteral", value: 2 },
+    });
+    if (sliceToEnd._tag === "Slice") {
+      expect(sliceToEnd.start).toBeUndefined();
+    }
+
+    const sliceFromStart = parseOk("arr[2:]");
+    expect(sliceFromStart).toMatchObject({
+      _tag: "Slice",
+      start: { _tag: "NumberLiteral", value: 2 },
+    });
+    if (sliceFromStart._tag === "Slice") {
+      expect(sliceFromStart.end).toBeUndefined();
+    }
+
+    const sliceAll = parseOk("arr[:]");
+    expect(sliceAll._tag).toBe("Slice");
+    if (sliceAll._tag === "Slice") {
+      expect(sliceAll.start).toBeUndefined();
+      expect(sliceAll.end).toBeUndefined();
+    }
+    // Conditional inside brackets remains Index
+    expect(parseOk("arr[a ? 1 : 2]")).toMatchObject({
+      _tag: "Index",
+      index: { _tag: "Conditional" },
+    });
+
+    // Binary/octal/separator number parsing
+    expect(parseOk("1_000_000")).toMatchObject({ _tag: "NumberLiteral", value: 1_000_000 });
+    expect(parseOk("3.14_15")).toMatchObject({
+      _tag: "NumberLiteral",
+      value: 3.1415,
+      isFloat: true,
+    });
+    expect(parseOk("0xFF_FF")).toMatchObject({ _tag: "NumberLiteral", value: 65_535 });
+    expect(parseOk("0B1111_0000")).toMatchObject({ _tag: "NumberLiteral", value: 240 });
+    expect(parseOk("0o77")).toMatchObject({ _tag: "NumberLiteral", value: 63 });
   });
 });
 

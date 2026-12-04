@@ -45,6 +45,50 @@ export const isExprRecord = (value: unknown): value is Readonly<Record<string, E
   !(value instanceof Date) &&
   !isDuration(value);
 
+export const MIN_TIMESTAMP_MS = -62_135_596_800_000;
+export const MAX_TIMESTAMP_MS = 253_402_300_799_999;
+export const MIN_DURATION_MS = -315_576_000_000_000;
+export const MAX_DURATION_MS = 315_576_000_000_000;
+
+export const validateDurationMillis = (
+  millis: number,
+  span?: SourceSpan,
+): Effect.Effect<DurationValue, ExprEvalError> => {
+  if (!Number.isFinite(millis) || millis < MIN_DURATION_MS || millis > MAX_DURATION_MS) {
+    return Effect.fail(
+      new ExprEvalError({
+        message: `Duration out of range: ${String(millis)}ms`,
+        span,
+      }),
+    );
+  }
+  return Effect.succeed({ _tag: "Duration", millis });
+};
+
+export const validateTimestampMillis = (
+  millis: number,
+  span?: SourceSpan,
+): Effect.Effect<TimestampValue, ExprEvalError> => {
+  if (!Number.isFinite(millis) || millis < MIN_TIMESTAMP_MS || millis > MAX_TIMESTAMP_MS) {
+    return Effect.fail(
+      new ExprEvalError({
+        message: `Timestamp out of range: ${String(millis)}`,
+        span,
+      }),
+    );
+  }
+  const date = new Date(millis);
+  if (Number.isNaN(date.getTime())) {
+    return Effect.fail(
+      new ExprEvalError({
+        message: `Timestamp out of range: ${String(millis)}`,
+        span,
+      }),
+    );
+  }
+  return Effect.succeed(date);
+};
+
 const DURATION_UNITS_MS: Readonly<Record<string, number>> = {
   ns: 1e-6,
   us: 1e-3,
@@ -64,15 +108,7 @@ export const duration = (
   span?: SourceSpan,
 ): Effect.Effect<DurationValue, ExprEvalError> => {
   if (typeof input === "number") {
-    if (!Number.isFinite(input)) {
-      return Effect.fail(
-        new ExprEvalError({
-          message: `Invalid duration number: ${String(input)}`,
-          span,
-        }),
-      );
-    }
-    return Effect.succeed({ _tag: "Duration", millis: input });
+    return validateDurationMillis(input, span);
   }
 
   const trimmed = input.trim();
@@ -147,16 +183,7 @@ export const duration = (
   }
 
   const millis = sign * totalMs;
-  if (!Number.isFinite(millis)) {
-    return Effect.fail(
-      new ExprEvalError({
-        message: `Duration overflow: "${input}"`,
-        span,
-      }),
-    );
-  }
-
-  return Effect.succeed({ _tag: "Duration", millis });
+  return validateDurationMillis(millis, span);
 };
 
 export const timestamp = (
@@ -173,28 +200,11 @@ export const timestamp = (
         }),
       );
     }
-    return Effect.succeed(new Date(ms));
+    return validateTimestampMillis(ms, span);
   }
 
   if (typeof input === "number") {
-    if (!Number.isFinite(input)) {
-      return Effect.fail(
-        new ExprEvalError({
-          message: `Invalid timestamp number: ${String(input)}`,
-          span,
-        }),
-      );
-    }
-    const date = new Date(input);
-    if (Number.isNaN(date.getTime())) {
-      return Effect.fail(
-        new ExprEvalError({
-          message: `Timestamp out of range: ${String(input)}`,
-          span,
-        }),
-      );
-    }
-    return Effect.succeed(date);
+    return validateTimestampMillis(input, span);
   }
 
   const trimmed = input.trim();
@@ -208,7 +218,8 @@ export const timestamp = (
   }
 
   const date = new Date(trimmed);
-  if (Number.isNaN(date.getTime())) {
+  const ms = date.getTime();
+  if (Number.isNaN(ms)) {
     return Effect.fail(
       new ExprEvalError({
         message: `Invalid timestamp string: "${input}"`,
@@ -216,7 +227,7 @@ export const timestamp = (
       }),
     );
   }
-  return Effect.succeed(date);
+  return validateTimestampMillis(ms, span);
 };
 
 export const deepEqual = (a: ExprValue, b: ExprValue): boolean => {
