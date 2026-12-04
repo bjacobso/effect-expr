@@ -1,5 +1,13 @@
-import { Effect, Schema } from "effect";
+import { Context, Effect, Layer, Option, Schema } from "effect";
 import type { Dialect, Expr, Macro, MacroName } from "./Ast.js";
+import { allBuiltinTypes } from "./Builtins.js";
+import {
+  type BuiltinSignature,
+  type BuiltinTypeCheckContext,
+  type BuiltinTypeChecker,
+  type BuiltinTypeRegistry,
+  type FunctionSignature,
+} from "./builtins/core.js";
 import {
   type ExprLimitError,
   type ExprParseError,
@@ -25,14 +33,32 @@ import {
   unionType,
 } from "./Type.js";
 
-export interface FunctionSignature {
-  readonly args?: ReadonlyArray<ExprType> | undefined;
-  readonly returnType: ExprType;
+export type {
+  BuiltinSignature,
+  BuiltinTypeCheckContext,
+  BuiltinTypeChecker,
+  BuiltinTypeRegistry,
+  FunctionSignature,
+};
+
+export class ExprTypeSignatures extends Context.Service<ExprTypeSignatures, BuiltinTypeRegistry>()(
+  "effect-expr/ExprTypeSignatures",
+) {
+  static readonly empty: BuiltinTypeRegistry = {};
+
+  static readonly Default: Layer.Layer<ExprTypeSignatures> = Layer.succeed(
+    ExprTypeSignatures,
+    ExprTypeSignatures.empty,
+  );
+
+  static readonly layer = (types: BuiltinTypeRegistry): Layer.Layer<ExprTypeSignatures> =>
+    Layer.succeed(ExprTypeSignatures, types);
 }
 
 export interface CheckOptions {
   readonly dialect?: Dialect | undefined;
   readonly functions?: Readonly<Record<string, FunctionSignature>> | undefined;
+  readonly builtinTypes?: BuiltinTypeRegistry | undefined;
   readonly strictUnknownIdentifiers?: boolean | undefined;
 }
 
@@ -233,14 +259,20 @@ const withSelf = (scope: Scope, selfType: ExprType): Scope => ({
 });
 
 /**
- * Statically typecheck a parsed AST against a `TypeEnv`.
+ * Statically typecheck a parsed AST against a `TypeEnv` using a scoped builtin type registry.
+ * Tree-shakeable: does not reference `allBuiltinTypes`.
  */
-export const checkAst = (
+export const checkAstWith = (
   ast: Expr,
   env: TypeEnv,
-  options?: CheckOptions,
+  builtinTypes: BuiltinTypeRegistry,
+  options?: Omit<CheckOptions, "builtinTypes">,
 ): Effect.Effect<CheckResult> =>
-  Effect.sync(() => {
+  Effect.gen(function* () {
+    const serviceTypes = Option.getOrElse(
+      yield* Effect.serviceOption(ExprTypeSignatures),
+      () => ExprTypeSignatures.empty,
+    );
     const dialect: Dialect = options?.dialect ?? "expr";
     const strictUnknown = options?.strictUnknownIdentifiers ?? true;
     const customFunctions = options?.functions;
@@ -355,36 +387,38 @@ export const checkAst = (
       return optional ? makeNullable(resolved) : resolved;
     };
 
+    const evalSignature = (sig: BuiltinSignature, ctx: BuiltinTypeCheckContext): ExprType => {
+      if (typeof sig === "function") {
+        return sig(ctx);
+      }
+      if (sig.args !== undefined) {
+        if (ctx.argTypes.length !== sig.args.length) {
+          ctx.report(
+            `Function "${ctx.callee}" expects ${sig.args.length} argument(s), got ${ctx.argTypes.length}`,
+            ctx.span,
+            String(sig.args.length),
+            String(ctx.argTypes.length),
+          );
+        } else {
+          for (let i = 0; i < sig.args.length; i++) {
+            ctx.expectAssignable(
+              ctx.argTypes[i]!,
+              sig.args[i]!,
+              ctx.argSpans[i] ?? ctx.span,
+              `Invalid argument ${i + 1} for "${ctx.callee}"`,
+            );
+          }
+        }
+      }
+      return sig.returnType;
+    };
+
     const checkCall = (
       callee: string,
       argTypes: ReadonlyArray<ExprType>,
       argSpans: ReadonlyArray<SourceSpan>,
       span: SourceSpan,
     ): ExprType => {
-      const custom = customFunctions?.[callee];
-      if (custom !== undefined) {
-        if (custom.args !== undefined) {
-          if (argTypes.length !== custom.args.length) {
-            report(
-              `Function "${callee}" expects ${custom.args.length} argument(s), got ${argTypes.length}`,
-              span,
-              String(custom.args.length),
-              String(argTypes.length),
-            );
-          } else {
-            for (let i = 0; i < custom.args.length; i++) {
-              expectAssignable(
-                argTypes[i]!,
-                custom.args[i]!,
-                argSpans[i] ?? span,
-                `Invalid argument ${i + 1} for "${callee}"`,
-              );
-            }
-          }
-        }
-        return custom.returnType;
-      }
-
       const requireArity = (min: number, max: number = min): boolean => {
         if (argTypes.length < min || argTypes.length > max) {
           const expected = min === max ? `${min}` : `${min}..${max}`;
@@ -411,426 +445,32 @@ export const checkAst = (
         }
       };
 
-      switch (callee) {
-        case "size":
-        case "len": {
-          if (requireArity(1)) {
-            const t = widenLiteral(argTypes[0]!);
-            if (
-              t._tag !== "Any" &&
-              t._tag !== "String" &&
-              t._tag !== "List" &&
-              t._tag !== "Map" &&
-              t._tag !== "Record"
-            ) {
-              report(
-                `Function "${callee}" requires a string, list, map, or record, got ${formatType(t)}`,
-                argSpans[0] ?? span,
-                "string | list | map | record",
-                formatType(t),
-              );
-            }
-          }
-          return numberType;
-        }
+      const ctx: BuiltinTypeCheckContext = {
+        callee,
+        argTypes,
+        argSpans,
+        span,
+        report,
+        requireArity,
+        checkArg,
+        expectAssignable,
+        widenLiteral,
+        combineTypes,
+        makeUnion,
+        makeNullable,
+      };
 
-        case "contains":
-        case "startsWith":
-        case "endsWith":
-        case "hasPrefix":
-        case "hasSuffix":
-        case "matches": {
-          if (requireArity(2)) {
-            checkArg(0, stringType);
-            checkArg(1, stringType);
-          }
-          return booleanType;
-        }
-
-        case "lower":
-        case "lowerAscii":
-        case "upper":
-        case "upperAscii": {
-          if (requireArity(1)) {
-            checkArg(0, stringType);
-          }
-          return stringType;
-        }
-
-        case "trim": {
-          if (requireArity(1, 2)) {
-            checkArg(0, stringType);
-            if (argTypes.length === 2) {
-              checkArg(1, stringType);
-            }
-          }
-          return stringType;
-        }
-
-        case "trimPrefix":
-        case "trimSuffix": {
-          if (requireArity(2)) {
-            checkArg(0, stringType);
-            checkArg(1, stringType);
-          }
-          return stringType;
-        }
-
-        case "repeat": {
-          if (requireArity(2)) {
-            checkArg(0, stringType);
-            checkArg(1, numberType);
-          }
-          return stringType;
-        }
-
-        case "split":
-        case "splitAfter": {
-          if (requireArity(2, 3)) {
-            checkArg(0, stringType);
-            checkArg(1, stringType);
-            if (argTypes.length === 3) {
-              checkArg(2, numberType);
-            }
-          }
-          return listType(stringType);
-        }
-
-        case "join": {
-          if (requireArity(1, 2)) {
-            checkArg(0, listType(anyType));
-            if (argTypes.length === 2) {
-              checkArg(1, stringType);
-            }
-          }
-          return stringType;
-        }
-
-        case "replace": {
-          if (requireArity(3, 4)) {
-            checkArg(0, stringType);
-            checkArg(1, stringType);
-            checkArg(2, stringType);
-            if (argTypes.length === 4) {
-              checkArg(3, numberType);
-            }
-          }
-          return stringType;
-        }
-
-        case "indexOf":
-        case "lastIndexOf": {
-          if (requireArity(2)) {
-            const target = widenLiteral(argTypes[0]!);
-            if (target._tag === "String") {
-              checkArg(1, stringType);
-            } else if (target._tag !== "Any" && target._tag !== "List") {
-              report(
-                `Function "${callee}" requires a string or list, got ${formatType(target)}`,
-                argSpans[0] ?? span,
-                "string | list",
-                formatType(target),
-              );
-            }
-          }
-          return numberType;
-        }
-
-        case "slice": {
-          if (requireArity(2, 3)) {
-            const target = widenLiteral(argTypes[0]!);
-            checkArg(1, numberType);
-            if (argTypes.length === 3) {
-              checkArg(2, numberType);
-            }
-            if (target._tag === "String") {
-              return stringType;
-            }
-            if (target._tag === "List") {
-              return target;
-            }
-            if (target._tag !== "Any") {
-              report(
-                `Function "slice" requires a string or list, got ${formatType(target)}`,
-                argSpans[0] ?? span,
-                "string | list",
-                formatType(target),
-              );
-            }
-          }
-          return anyType;
-        }
-
-        case "keys": {
-          if (requireArity(1)) {
-            const target = argTypes[0]!;
-            if (target._tag === "Map") {
-              return listType(target.key);
-            }
-            if (target._tag === "Record") {
-              return listType(stringType);
-            }
-            if (target._tag !== "Any") {
-              report(
-                `Function "keys" requires a map or record, got ${formatType(target)}`,
-                argSpans[0] ?? span,
-                "map | record",
-                formatType(target),
-              );
-            }
-          }
-          return listType(stringType);
-        }
-
-        case "values": {
-          if (requireArity(1)) {
-            const target = argTypes[0]!;
-            if (target._tag === "Map") {
-              return listType(target.value);
-            }
-            if (target._tag === "Record") {
-              const vals = Object.values(target.fields);
-              return listType(vals.length === 0 ? anyType : makeUnion(vals));
-            }
-            if (target._tag !== "Any") {
-              report(
-                `Function "values" requires a map or record, got ${formatType(target)}`,
-                argSpans[0] ?? span,
-                "map | record",
-                formatType(target),
-              );
-            }
-          }
-          return listType(anyType);
-        }
-
-        case "concat": {
-          if (argTypes.length < 2) {
-            report(
-              `Function "concat" expects at least 2 argument(s), got ${argTypes.length}`,
-              span,
-              ">= 2",
-              String(argTypes.length),
-            );
-            return listType(anyType);
-          }
-          let combinedElement: ExprType | undefined;
-          let allLists = true;
-          for (let i = 0; i < argTypes.length; i++) {
-            checkArg(i, listType(anyType));
-            const arg = argTypes[i]!;
-            if (arg._tag === "List") {
-              combinedElement =
-                combinedElement === undefined
-                  ? arg.element
-                  : combineTypes(combinedElement, arg.element);
-            } else {
-              allLists = false;
-            }
-          }
-          return listType(allLists && combinedElement !== undefined ? combinedElement : anyType);
-        }
-
-        case "count": {
-          if (requireArity(1)) {
-            checkArg(0, listType(anyType));
-          }
-          return numberType;
-        }
-
-        case "reverse":
-        case "unique":
-        case "uniq": {
-          if (requireArity(1)) {
-            const target = argTypes[0]!;
-            checkArg(0, listType(anyType));
-            if (target._tag === "List") {
-              return target;
-            }
-          }
-          return listType(anyType);
-        }
-
-        case "sort": {
-          if (requireArity(1, 2)) {
-            const target = argTypes[0]!;
-            checkArg(0, listType(anyType));
-            if (argTypes.length === 2) {
-              checkArg(1, stringType);
-            }
-            if (target._tag === "List") {
-              return target;
-            }
-          }
-          return listType(anyType);
-        }
-
-        case "take": {
-          if (requireArity(2)) {
-            const target = argTypes[0]!;
-            checkArg(0, listType(anyType));
-            checkArg(1, numberType);
-            if (target._tag === "List") {
-              return target;
-            }
-          }
-          return listType(anyType);
-        }
-
-        case "flatten": {
-          if (requireArity(1, 2)) {
-            const target = argTypes[0]!;
-            checkArg(0, listType(anyType));
-            if (argTypes.length === 2) {
-              checkArg(1, numberType);
-              return listType(anyType);
-            }
-            if (target._tag === "List" && target.element._tag === "List") {
-              return listType(target.element.element);
-            }
-          }
-          return listType(anyType);
-        }
-
-        case "first":
-        case "last": {
-          if (requireArity(1)) {
-            const target = argTypes[0]!;
-            checkArg(0, listType(anyType));
-            if (target._tag === "List") {
-              return makeNullable(target.element);
-            }
-          }
-          return anyType;
-        }
-
-        case "abs":
-        case "ceil":
-        case "floor":
-        case "round": {
-          if (requireArity(1)) {
-            checkArg(0, numberType);
-          }
-          return numberType;
-        }
-
-        case "min":
-        case "max": {
-          if (argTypes.length === 0) {
-            report(`Function "${callee}" expects at least 1 argument`, span, ">= 1", "0");
-          } else if (argTypes.length === 1) {
-            const t = argTypes[0]!;
-            if (t._tag === "List") {
-              expectAssignable(
-                t.element,
-                numberType,
-                argSpans[0] ?? span,
-                `Invalid list element type for "${callee}"`,
-              );
-            } else {
-              checkArg(0, numberType);
-            }
-          } else {
-            for (let i = 0; i < argTypes.length; i++) {
-              checkArg(i, numberType);
-            }
-          }
-          return numberType;
-        }
-
-        case "sum":
-        case "mean":
-        case "median": {
-          if (requireArity(1)) {
-            checkArg(0, listType(numberType));
-          }
-          return numberType;
-        }
-
-        case "dyn":
-          requireArity(1);
-          return anyType;
-
-        case "int":
-        case "double":
-        case "float":
-          requireArity(1);
-          return numberType;
-
-        case "string":
-          requireArity(1);
-          return stringType;
-
-        case "bool":
-          requireArity(1);
-          return booleanType;
-
-        case "type":
-          requireArity(1);
-          return stringType;
-
-        case "timestamp": {
-          if (requireArity(1)) {
-            checkArg(0, unionType([stringType, numberType, timestampType]));
-          }
-          return timestampType;
-        }
-
-        case "date": {
-          if (requireArity(1, 2)) {
-            checkArg(0, stringType);
-            if (argTypes.length === 2) {
-              checkArg(1, stringType);
-            }
-          }
-          return timestampType;
-        }
-
-        case "duration": {
-          if (requireArity(1)) {
-            checkArg(0, unionType([stringType, numberType, durationType]));
-          }
-          return durationType;
-        }
-
-        case "now":
-          requireArity(0);
-          return timestampType;
-
-        case "getFullYear":
-        case "getMonth":
-        case "getDate":
-        case "getDayOfMonth":
-        case "getDayOfWeek":
-        case "getDayOfYear": {
-          if (requireArity(1, 2)) {
-            checkArg(0, timestampType);
-            if (argTypes.length === 2) {
-              checkArg(1, stringType);
-            }
-          }
-          return numberType;
-        }
-
-        case "getHours":
-        case "getMinutes":
-        case "getSeconds":
-        case "getMilliseconds": {
-          if (requireArity(1, 2)) {
-            if (argTypes.length === 2) {
-              checkArg(0, timestampType);
-              checkArg(1, stringType);
-            } else {
-              checkArg(0, unionType([timestampType, durationType]));
-            }
-          }
-          return numberType;
-        }
-
-        default:
-          report(`Unknown function "${callee}"`, span);
-          return anyType;
+      if (customFunctions !== undefined && Object.hasOwn(customFunctions, callee)) {
+        return evalSignature(customFunctions[callee]!, ctx);
       }
+      if (Object.hasOwn(serviceTypes, callee)) {
+        return evalSignature(serviceTypes[callee]!, ctx);
+      }
+      if (Object.hasOwn(builtinTypes, callee)) {
+        return evalSignature(builtinTypes[callee]!, ctx);
+      }
+      report(`Unknown function "${callee}"`, span);
+      return anyType;
     };
 
     const checkHasTarget = (expr: Expr, scope: Scope): void => {
@@ -1501,6 +1141,31 @@ export const checkAst = (
   });
 
 /**
+ * Statically typecheck a parsed AST against a `TypeEnv`.
+ */
+export const checkAst = (
+  ast: Expr,
+  env: TypeEnv,
+  options?: CheckOptions,
+): Effect.Effect<CheckResult> =>
+  checkAstWith(ast, env, options?.builtinTypes ?? allBuiltinTypes, options);
+
+/**
+ * Parse and statically typecheck an expression string against a `TypeEnv` or Effect `Schema`
+ * using a scoped builtin type registry. Tree-shakeable: does not reference `allBuiltinTypes`.
+ */
+export const checkWith = (
+  source: string,
+  envOrSchema: TypeEnv | Schema.Top,
+  builtinTypes: BuiltinTypeRegistry,
+  options?: Omit<CheckOptions, "builtinTypes"> & ParseOptions,
+): Effect.Effect<CheckResult, ExprParseError | ExprLimitError> =>
+  Effect.flatMap(parse(source, options), (ast) => {
+    const env = Schema.isSchema(envOrSchema) ? envFromSchema(envOrSchema) : envOrSchema;
+    return checkAstWith(ast, env, builtinTypes, options);
+  });
+
+/**
  * Parse and statically typecheck an expression string against a `TypeEnv` or Effect `Schema`.
  */
 export const check = (
@@ -1508,7 +1173,4 @@ export const check = (
   envOrSchema: TypeEnv | Schema.Top,
   options?: CheckOptions & ParseOptions,
 ): Effect.Effect<CheckResult, ExprParseError | ExprLimitError> =>
-  Effect.flatMap(parse(source, options), (ast) => {
-    const env = Schema.isSchema(envOrSchema) ? envFromSchema(envOrSchema) : envOrSchema;
-    return checkAst(ast, env, options);
-  });
+  checkWith(source, envOrSchema, options?.builtinTypes ?? allBuiltinTypes, options);

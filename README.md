@@ -130,11 +130,47 @@ const program = Expr.evaluate(`items.all(x, x > 0)`, { items: [1, 2, 3] }, { dia
 );
 ```
 
+### Tree-Shakeable Dialect Layers & Extensions
+
+Import only the dialect and extension packs you need. Bundlers like Rolldown, Vite, and esbuild drop unused dialect builtins when importing from `effect-expr/cel` or `effect-expr/expr`.
+
+```ts
+import { Effect } from "effect";
+import * as Engine from "effect-expr/Engine";
+import { Cel } from "effect-expr/cel";
+import { ExprLang } from "effect-expr/expr";
+import { EncodersExtension } from "effect-expr/ext/encoders";
+import { MathExtension } from "effect-expr/ext/math";
+import { StringsExtension } from "effect-expr/ext/strings";
+import { CollectionsExtension } from "effect-expr/ext/collections";
+
+// Provide a dialect Layer to Engine.* APIs
+const celCheck = Engine.evaluate(`user.age >= 18`, { user: { age: 21 } }).pipe(
+  Effect.provide(Cel.layer),
+);
+
+// Compose a dialect with tree-shakeable extension packs (runtime + static types)
+const encoded = Engine.evaluate(`toBase64(lowerAscii(msg))`, { msg: "Hello" }).pipe(
+  Effect.provide(Cel.withExtensions(StringsExtension, EncodersExtension)),
+);
+
+const masked = Engine.evaluate(`bitand(median(values), 7)`, { values: [3, 6, 9] }).pipe(
+  Effect.provide(ExprLang.withExtensions(MathExtension, CollectionsExtension)),
+);
+```
+
 ## Subpath Exports
 
 | Subpath | Description |
 | --- | --- |
 | `effect-expr` | High-level `parse`, `check`, `compile`, `evaluate`, and re-exports |
+| `effect-expr/Engine` | Dialect-contextual `Engine` APIs, `ExprDialect`, `ExprExtension`, `composeExtensions`, `extendDialect` |
+| `effect-expr/cel` | Tree-shakeable CEL dialect (`Cel`, `CelLayer`, `Cel.layer`, `Cel.withExtensions`, pre-bound helpers) |
+| `effect-expr/expr` | Tree-shakeable expr-lang dialect (`ExprLang`, `ExprLangLayer`, `ExprLang.layer`, `ExprLang.withExtensions`, pre-bound helpers) |
+| `effect-expr/ext/strings` | String extension pack (`StringsExtension`, `StringsExt`) |
+| `effect-expr/ext/math` | Math & bitwise extension pack (`MathExtension`, `MathExt`) |
+| `effect-expr/ext/encoders` | Base64 & JSON extension pack (`EncodersExtension`, `EncodersExt`) |
+| `effect-expr/ext/collections` | Collection extension pack (`CollectionsExtension`, `CollectionsExt`) |
 | `effect-expr/Diagnostic` | `SourceSpan` and tagged error classes (`ExprParseError`, `ExprTypeError`, `ExprEvalError`, `ExprLimitError`) |
 | `effect-expr/Limits` | `ExprLimits`, `ExprLimitsService`, `getLimits`, `withLimits`, and limit check helpers |
 | `effect-expr/Ast` | Unified AST node types for `"cel"` and `"expr"` dialects |

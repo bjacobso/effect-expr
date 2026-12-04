@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import * as EffectModule from "effect";
+import * as EffectEncodingModule from "effect/encoding";
 import { Effect, Schema } from "effect";
 import { rolldown } from "rolldown";
 import { describe, expect, it } from "vitest";
@@ -29,7 +30,7 @@ describe("1. Package exports & build artifacts", () => {
   it("resolves every package.json export to non-empty dist/*.js and dist/*.d.ts files", () => {
     const pkg = readPackageJson();
     const entries = Object.entries(pkg.exports);
-    expect(entries.length).toBeGreaterThanOrEqual(13);
+    expect(entries.length).toBeGreaterThanOrEqual(20);
 
     for (const [subpath, target] of entries) {
       expect(target.import, `${subpath} import path`).toMatch(/^\.\/dist\/.+\.js$/);
@@ -82,6 +83,62 @@ describe("2. Browser bundle verification (rolldown)", () => {
         expect(code, `${subpath} must not call new Function`).not.toMatch(/\bnew\s+Function\b/);
       }
     }
+  });
+
+  it("tree-shakes unused dialect builtins across effect-expr/cel, effect-expr/expr, and effect-expr/Engine", async () => {
+    const bundleBrowserEsm = async (entryRelativePath: string): Promise<string> => {
+      const warnings: Array<string> = [];
+      const bundle = await rolldown({
+        input: resolve(repoRoot, entryRelativePath),
+        platform: "browser",
+        external: [/^effect(\/.*)?$/],
+        onwarn(warning) {
+          warnings.push(warning.message);
+        },
+      });
+      const generated = await bundle.generate({ format: "esm" });
+      await bundle.close();
+      expect(warnings, `rolldown warnings for ${entryRelativePath}`).toEqual([]);
+      return generated.output
+        .filter((item) => item.type === "chunk")
+        .map((item) => item.code)
+        .join("\n");
+    };
+
+    const [rootCode, celCode, exprCode, engineCode] = await Promise.all([
+      bundleBrowserEsm("dist/index.js"),
+      bundleBrowserEsm("dist/Cel.js"),
+      bundleBrowserEsm("dist/ExprLang.js"),
+      bundleBrowserEsm("dist/Engine.js"),
+    ]);
+
+    // effect-expr/cel must contain zero expr-lang-only builtins
+    for (const forbidden of [
+      "trimPrefix",
+      "splitAfter",
+      "median",
+      "lastIndexOf",
+      "hasPrefix",
+      "exprOnlyBuiltins",
+    ]) {
+      expect(celCode, `dist/Cel.js must not contain ${forbidden}`).not.toContain(forbidden);
+    }
+
+    // effect-expr/expr must contain zero CEL-only builtins
+    for (const forbidden of ["getDayOfYear", "getDayOfMonth", "celOnlyBuiltins"]) {
+      expect(exprCode, `dist/ExprLang.js must not contain ${forbidden}`).not.toContain(forbidden);
+    }
+
+    // effect-expr/Engine must contain neither dialect's builtins
+    for (const forbidden of ["celOnlyBuiltins", "exprOnlyBuiltins"]) {
+      expect(engineCode, `dist/Engine.js must not contain ${forbidden}`).not.toContain(forbidden);
+    }
+
+    // Dialect bundles must each be strictly smaller than the full root bundle
+    expect(celCode.length).toBeLessThan(rootCode.length);
+    expect(exprCode.length).toBeLessThan(rootCode.length);
+    expect(engineCode.length).toBeLessThan(celCode.length);
+    expect(engineCode.length).toBeLessThan(exprCode.length);
   });
 });
 
@@ -239,6 +296,96 @@ describe("3. Browser VM sandbox test (clean node:vm context)", () => {
       ),
     );
     expect(customViaOptions).toBe(42);
+  });
+
+  it("executes Engine.evaluate with dialect layers and extension packs in a clean browser VM", async () => {
+    const virtualEntryId = "\0virtual-browser-extensions-entry";
+    const enginePath = JSON.stringify(resolve(repoRoot, "dist/Engine.js"));
+    const celPath = JSON.stringify(resolve(repoRoot, "dist/Cel.js"));
+    const exprPath = JSON.stringify(resolve(repoRoot, "dist/ExprLang.js"));
+    const encodersPath = JSON.stringify(resolve(repoRoot, "dist/ext/encoders.js"));
+    const mathPath = JSON.stringify(resolve(repoRoot, "dist/ext/math.js"));
+
+    const bundle = await rolldown({
+      input: virtualEntryId,
+      platform: "browser",
+      external: [/^effect(\/.*)?$/],
+      plugins: [
+        {
+          name: "virtual-browser-extensions-entry",
+          resolveId(id) {
+            if (id === virtualEntryId) {
+              return virtualEntryId;
+            }
+            return null;
+          },
+          load(id) {
+            if (id === virtualEntryId) {
+              return [
+                `export * as Engine from ${enginePath};`,
+                `export { Cel } from ${celPath};`,
+                `export { ExprLang } from ${exprPath};`,
+                `export { EncodersExtension } from ${encodersPath};`,
+                `export { MathExtension } from ${mathPath};`,
+              ].join("\n");
+            }
+            return null;
+          },
+        },
+      ],
+    });
+
+    const generated = await bundle.generate({ format: "cjs" });
+    await bundle.close();
+
+    const chunk = generated.output.find((o) => o.type === "chunk");
+    expect(chunk).toBeDefined();
+    if (chunk === undefined || chunk.type !== "chunk") {
+      return;
+    }
+
+    const moduleObj: { exports: Record<string, unknown> } = { exports: {} };
+    const sandbox = vm.createContext({
+      exports: moduleObj.exports,
+      module: moduleObj,
+      require: (id: string) => {
+        if (id === "effect") {
+          return EffectModule;
+        }
+        if (id === "effect/encoding") {
+          return EffectEncodingModule;
+        }
+        throw new Error(`Disallowed require in browser sandbox: ${id}`);
+      },
+    });
+
+    expect(vm.runInContext("typeof process", sandbox)).toBe("undefined");
+    expect(vm.runInContext("typeof Buffer", sandbox)).toBe("undefined");
+    expect(vm.runInContext("typeof global", sandbox)).toBe("undefined");
+
+    vm.runInContext(chunk.code, sandbox);
+
+    const vmExports = moduleObj.exports as {
+      Engine: typeof Expr.Engine;
+      Cel: typeof Expr.Cel;
+      ExprLang: typeof Expr.ExprLang;
+      EncodersExtension: Expr.ExprExtension;
+      MathExtension: Expr.ExprExtension;
+    };
+
+    const encoded = await Effect.runPromise(
+      vmExports.Engine.evaluate(`toBase64("hello")`).pipe(
+        Effect.provide(vmExports.Cel.withExtensions(vmExports.EncodersExtension)),
+      ),
+    );
+    expect(encoded).toBe("aGVsbG8=");
+
+    const bitandResult = await Effect.runPromise(
+      vmExports.Engine.evaluate(`bitand(6, 3)`).pipe(
+        Effect.provide(vmExports.ExprLang.withExtensions(vmExports.MathExtension)),
+      ),
+    );
+    expect(bitandResult).toBe(2);
   });
 });
 

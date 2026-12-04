@@ -1,12 +1,13 @@
 import { Effect, Option } from "effect";
 import type { Binary, Call, Dialect, Expr, Macro, MacroName, Member, Slice, Unary } from "./Ast.js";
+import { allBuiltins } from "./Builtins.js";
 import {
   ExprFunctions,
   evalRegexMatch,
-  hasBuiltin,
-  invokeBuiltin,
+  invokeBuiltinFromRegistry,
+  type BuiltinRegistry,
   type FunctionRegistry,
-} from "./Builtins.js";
+} from "./builtins/core.js";
 import {
   ExprEvalError,
   type ExprLimitError,
@@ -39,6 +40,7 @@ export interface EvalOptions<E = never, R = never> {
   readonly dialect?: Dialect | undefined;
   readonly limits?: Partial<ExprLimits> | undefined;
   readonly functions?: FunctionRegistry<E, R> | undefined;
+  readonly builtins?: BuiltinRegistry | undefined;
 }
 
 export interface CompiledExpr {
@@ -56,6 +58,7 @@ interface EvalState<E, R> {
   readonly context: Readonly<Record<string, unknown>> | undefined;
   readonly functions: FunctionRegistry<E, R> | undefined;
   readonly serviceFunctions: FunctionRegistry;
+  readonly builtins: BuiltinRegistry;
   steps: number;
 }
 
@@ -163,8 +166,8 @@ const invokeFunction = <E, R>(
   if (Object.hasOwn(state.serviceFunctions, name)) {
     return state.serviceFunctions[name]!(...args);
   }
-  if (hasBuiltin(name)) {
-    return invokeBuiltin(name, args, state.limits, span);
+  if (Object.hasOwn(state.builtins, name)) {
+    return invokeBuiltinFromRegistry(state.builtins, name, args, state.limits, span);
   }
   return Effect.fail(new ExprEvalError({ message: `Unknown function: ${name}`, span }));
 };
@@ -1355,10 +1358,11 @@ const evalNode = <E, R>(
     }
   });
 
-export const evaluateAst = <E = never, R = never>(
+export const evaluateAstWith = <E = never, R = never>(
   ast: Expr,
+  builtins: BuiltinRegistry,
   context?: Readonly<Record<string, unknown>>,
-  options?: EvalOptions<E, R>,
+  options?: Omit<EvalOptions<E, R>, "builtins">,
 ): Effect.Effect<ExprValue, ExprEvalError | ExprLimitError | E, R> =>
   Effect.gen(function* () {
     const limits = yield* getLimits(options?.limits);
@@ -1372,15 +1376,24 @@ export const evaluateAst = <E = never, R = never>(
       context,
       functions: options?.functions,
       serviceFunctions,
+      builtins,
       steps: 0,
     };
     return yield* evalNode(ast, EMPTY_SCOPE, state);
   });
 
-export const evaluate = <E = never, R = never>(
-  source: string,
+export const evaluateAst = <E = never, R = never>(
+  ast: Expr,
   context?: Readonly<Record<string, unknown>>,
   options?: EvalOptions<E, R>,
+): Effect.Effect<ExprValue, ExprEvalError | ExprLimitError | E, R> =>
+  evaluateAstWith(ast, options?.builtins ?? allBuiltins, context, options);
+
+export const evaluateWith = <E = never, R = never>(
+  source: string,
+  builtins: BuiltinRegistry,
+  context?: Readonly<Record<string, unknown>>,
+  options?: Omit<EvalOptions<E, R>, "builtins">,
 ): Effect.Effect<ExprValue, ExprParseError | ExprEvalError | ExprLimitError | E, R> =>
   Effect.gen(function* () {
     const dialect: Dialect = options?.dialect ?? "cel";
@@ -1388,25 +1401,43 @@ export const evaluate = <E = never, R = never>(
       dialect,
       limits: options?.limits,
     });
-    return yield* evaluateAst(ast, context, { ...options, dialect });
+    return yield* evaluateAstWith(ast, builtins, context, { ...options, dialect });
   });
 
-export const compile = (
+export const evaluate = <E = never, R = never>(
   source: string,
-  options?: ParseOptions,
+  context?: Readonly<Record<string, unknown>>,
+  options?: EvalOptions<E, R>,
+): Effect.Effect<ExprValue, ExprParseError | ExprEvalError | ExprLimitError | E, R> =>
+  evaluateWith(source, options?.builtins ?? allBuiltins, context, options);
+
+export const compileWith = (
+  source: string,
+  builtins: BuiltinRegistry,
+  options?: ParseOptions & { readonly functions?: FunctionRegistry | undefined },
 ): Effect.Effect<CompiledExpr, ExprParseError | ExprLimitError> =>
   Effect.gen(function* () {
     const dialect: Dialect = options?.dialect ?? "cel";
-    const ast = yield* parse(source, { ...options, dialect });
+    const ast = yield* parse(source, {
+      dialect,
+      limits: options?.limits,
+    });
     const baseLimits = options?.limits;
+    const baseFunctions = options?.functions;
     return {
       ast,
       dialect,
       evaluate: <E = never, R = never>(
         context?: Readonly<Record<string, unknown>>,
         evalOptions?: EvalOptions<E, R>,
-      ): Effect.Effect<ExprValue, ExprEvalError | ExprLimitError | E, R> =>
-        evaluateAst(ast, context, {
+      ): Effect.Effect<ExprValue, ExprEvalError | ExprLimitError | E, R> => {
+        const mergedFunctions: FunctionRegistry<E, R> | undefined =
+          baseFunctions === undefined
+            ? evalOptions?.functions
+            : evalOptions?.functions === undefined
+              ? baseFunctions
+              : { ...baseFunctions, ...evalOptions.functions };
+        return evaluateAstWith(ast, evalOptions?.builtins ?? builtins, context, {
           dialect: evalOptions?.dialect ?? dialect,
           limits:
             baseLimits === undefined
@@ -1414,10 +1445,17 @@ export const compile = (
               : evalOptions?.limits === undefined
                 ? baseLimits
                 : { ...baseLimits, ...evalOptions.limits },
-          functions: evalOptions?.functions,
-        }),
+          functions: mergedFunctions,
+        });
+      },
     };
   });
+
+export const compile = (
+  source: string,
+  options?: ParseOptions,
+): Effect.Effect<CompiledExpr, ExprParseError | ExprLimitError> =>
+  compileWith(source, allBuiltins, options);
 
 // --- Partial Evaluation ---
 
@@ -1733,10 +1771,11 @@ const partialNode = (
     }
   });
 
-export const partialEval = (
+export const partialEvalWith = (
   ast: Expr,
+  builtins: BuiltinRegistry,
   known: Readonly<Record<string, unknown>>,
-  options?: EvalOptions,
+  options?: Omit<EvalOptions, "builtins">,
 ): Effect.Effect<Expr, ExprEvalError | ExprLimitError> =>
   Effect.gen(function* () {
     const limits = yield* getLimits(options?.limits);
@@ -1750,7 +1789,15 @@ export const partialEval = (
       context: known,
       functions: options?.functions,
       serviceFunctions,
+      builtins,
       steps: 0,
     };
     return yield* partialNode(ast, known, new Set(), state);
   });
+
+export const partialEval = (
+  ast: Expr,
+  known: Readonly<Record<string, unknown>>,
+  options?: EvalOptions,
+): Effect.Effect<Expr, ExprEvalError | ExprLimitError> =>
+  partialEvalWith(ast, options?.builtins ?? allBuiltins, known, options);

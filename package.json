@@ -70,6 +70,34 @@
       "types": "./dist/Eval.d.ts",
       "import": "./dist/Eval.js"
     },
+    "./Engine": {
+      "types": "./dist/Engine.d.ts",
+      "import": "./dist/Engine.js"
+    },
+    "./cel": {
+      "types": "./dist/Cel.d.ts",
+      "import": "./dist/Cel.js"
+    },
+    "./expr": {
+      "types": "./dist/ExprLang.d.ts",
+      "import": "./dist/ExprLang.js"
+    },
+    "./ext/strings": {
+      "types": "./dist/ext/strings.d.ts",
+      "import": "./dist/ext/strings.js"
+    },
+    "./ext/math": {
+      "types": "./dist/ext/math.d.ts",
+      "import": "./dist/ext/math.js"
+    },
+    "./ext/encoders": {
+      "types": "./dist/ext/encoders.d.ts",
+      "import": "./dist/ext/encoders.js"
+    },
+    "./ext/collections": {
+      "types": "./dist/ext/collections.d.ts",
+      "import": "./dist/ext/collections.js"
+    },
     "./Schema": {
       "types": "./dist/Schema.d.ts",
       "import": "./dist/Schema.js"
