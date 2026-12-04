@@ -6,7 +6,7 @@ import { checkAstDepth, getLimits, type ExprLimits } from "./Limits.js";
 
 export interface ParseOptions {
   /**
-   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr-lang` instead.
    */
   readonly dialect?: Dialect | undefined;
   readonly limits?: Partial<ExprLimits> | undefined;

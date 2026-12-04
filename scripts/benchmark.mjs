@@ -156,7 +156,7 @@ async function main() {
       ...(await measureBundle(join(rootDir, "dist", "Cel.js"), effectExternal)),
     },
     {
-      name: `\`effect-expr/expr\``,
+      name: `\`effect-expr/expr-lang\``,
       version: versions["effect-expr"],
       notes: "Peer `effect` externalized; expr-lang only (tree-shaken)",
       ...(await measureBundle(join(rootDir, "dist", "ExprLang.js"), effectExternal)),
@@ -308,15 +308,15 @@ async function main() {
       macro: benchSync("effect-expr/cel macro", () => Effect.runSync(effectCelMacro.evaluate(macroCtx)), true),
     },
     {
-      name: "`effect-expr/expr`",
-      arith: benchSync("effect-expr/expr arith", () => Effect.runSync(effectExprArith.evaluate(arithCtx)), true),
-      nested: benchSync("effect-expr/expr nested", () => Effect.runSync(effectExprNested.evaluate(nestedCtx)), true),
+      name: "`effect-expr/expr-lang`",
+      arith: benchSync("effect-expr/expr-lang arith", () => Effect.runSync(effectExprArith.evaluate(arithCtx)), true),
+      nested: benchSync("effect-expr/expr-lang nested", () => Effect.runSync(effectExprNested.evaluate(nestedCtx)), true),
       cold: benchSync(
-        "effect-expr/expr cold",
+        "effect-expr/expr-lang cold",
         () => Effect.runSync(ExprLang.evaluate(coldExpr, coldCtx)),
         true,
       ),
-      macro: benchSync("effect-expr/expr macro", () => Effect.runSync(effectExprMacro.evaluate(macroCtx)), true),
+      macro: benchSync("effect-expr/expr-lang macro", () => Effect.runSync(effectExprMacro.evaluate(macroCtx)), true),
     },
     {
       name: "`@marcbachmann/cel-js`",

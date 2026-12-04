@@ -25,11 +25,11 @@ export { Cel, CelLayer, toCel } from "./Cel.js";
 export {
   ExprTypeSignatures,
   /**
-   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr-lang` instead.
    */
   check,
   /**
-   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr-lang` instead.
    */
   checkAst,
   type CheckOptions,
@@ -53,19 +53,19 @@ export {
 } from "./Engine.js";
 export {
   /**
-   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr-lang` instead.
    */
   compile,
   /**
-   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr-lang` instead.
    */
   evaluate,
   /**
-   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr-lang` instead.
    */
   evaluateAst,
   /**
-   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr-lang` instead.
    */
   partialEval,
   type EvalOptions,
@@ -74,7 +74,7 @@ export { ExprLang, ExprLangLayer, toExprLang } from "./ExprLang.js";
 export type { ExprLimits } from "./Limits.js";
 export {
   /**
-   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr-lang` instead.
    */
   parse,
   type ParseOptions,

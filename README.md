@@ -16,9 +16,9 @@ pnpm add effect-expr effect
 
 ## Quickstart
 
-Import an isolated, tree-shakeable dialect entrypoint — `effect-expr/cel` (`Cel.evaluate`, `Cel.layer`, `Cel.print`) or `effect-expr/expr` (`ExprLang.evaluate`, `ExprLang.layer`, `ExprLang.print`) — as the primary API.
+Import an isolated, tree-shakeable dialect entrypoint — `effect-expr/cel` (`Cel.evaluate`, `Cel.layer`, `Cel.print`) or `effect-expr/expr-lang` (`ExprLang.evaluate`, `ExprLang.layer`, `ExprLang.print`) — as the primary API.
 
-> **Deprecation notice:** Passing `{ dialect: "cel" | "expr" }` to root `effect-expr` helpers (`evaluate`, `compile`, `parse`, `check`, `partialEval`) is `@deprecated` in favor of isolated `effect-expr/cel` and `effect-expr/expr` imports (or `Engine.*` with `Cel.layer` / `ExprLang.layer`). It remains supported for backward compatibility.
+> **Deprecation notice:** Passing `{ dialect: "cel" | "expr" }` to root `effect-expr` helpers (`evaluate`, `compile`, `parse`, `check`, `partialEval`) is `@deprecated` in favor of isolated `effect-expr/cel` and `effect-expr/expr-lang` imports (or `Engine.*` with `Cel.layer` / `ExprLang.layer`). It remains supported for backward compatibility.
 
 ### CEL Dialect
 
@@ -46,7 +46,7 @@ const program = Effect.gen(function* () {
 
 ```ts
 import { Effect } from "effect";
-import { ExprLang } from "effect-expr/expr";
+import { ExprLang } from "effect-expr/expr-lang";
 
 const program = Effect.gen(function* () {
   const total = yield* ExprLang.evaluate(`items | filter(#.active) | map(#.price) | sum()`, {
@@ -95,7 +95,7 @@ Build expressions with compile-time checked dotted paths (`Paths<Context>`), sta
 import { Effect, Schema } from "effect";
 import * as Engine from "effect-expr/Engine";
 import { Cel } from "effect-expr/cel";
-import { ExprLang } from "effect-expr/expr";
+import { ExprLang } from "effect-expr/expr-lang";
 import { and, eq, exprFunction, gte, typedExprFromSchema } from "effect-expr/TypedExpr";
 
 const EnvSchema = Schema.Struct({
@@ -191,13 +191,13 @@ const program = Cel.evaluate(`items.all(x, x > 0)`, { items: [1, 2, 3] }).pipe(
 
 ### Tree-Shakeable Dialect Layers & Extensions
 
-Import only the dialect and extension packs you need. Bundlers like Rolldown, Vite, and esbuild drop unused dialect builtins when importing from `effect-expr/cel` or `effect-expr/expr`.
+Import only the dialect and extension packs you need. Bundlers like Rolldown, Vite, and esbuild drop unused dialect builtins when importing from `effect-expr/cel` or `effect-expr/expr-lang`.
 
 ```ts
 import { Effect } from "effect";
 import * as Engine from "effect-expr/Engine";
 import { Cel } from "effect-expr/cel";
-import { ExprLang } from "effect-expr/expr";
+import { ExprLang } from "effect-expr/expr-lang";
 import { EncodersExtension } from "effect-expr/ext/encoders";
 import { MathExtension } from "effect-expr/ext/math";
 import { StringsExtension } from "effect-expr/ext/strings";
@@ -222,7 +222,7 @@ const masked = Engine.evaluate(`bitand(median(values), 7)`, { values: [3, 6, 9] 
 );
 ```
 
-> **Deprecated root `{ dialect }` API:** For backward compatibility with existing multi-dialect code, the root `effect-expr` entrypoint still accepts `{ dialect: "cel" | "expr" }`, though new code should prefer `effect-expr/cel`, `effect-expr/expr`, or `Engine.*` with `Cel.layer` / `ExprLang.layer`:
+> **Deprecated root `{ dialect }` API:** For backward compatibility with existing multi-dialect code, the root `effect-expr` entrypoint still accepts `{ dialect: "cel" | "expr" }`, though new code should prefer `effect-expr/cel`, `effect-expr/expr-lang`, or `Engine.*` with `Cel.layer` / `ExprLang.layer`:
 
 ```ts
 import * as Expr from "effect-expr";
@@ -235,11 +235,11 @@ const result = Expr.evaluate(`user.age >= 18`, { user: { age: 21 } }, { dialect:
 
 | Subpath | Description |
 | --- | --- |
-| `effect-expr` | Root re-exports and legacy `{ dialect }` helpers (`@deprecated` in favor of `effect-expr/cel` & `effect-expr/expr`) |
+| `effect-expr` | Root re-exports and legacy `{ dialect }` helpers (`@deprecated` in favor of `effect-expr/cel` & `effect-expr/expr-lang`) |
 | `effect-expr/Engine` | Dialect-contextual `Engine` APIs (`evaluate`, `compile`, `check`, `print`, etc.), `ExprDialect`, `ExprExtension`, `composeExtensions`, `extendDialect` |
 | `effect-expr/TypedExpr` | Compile-time typed expressions (`typedExpr`, `typedExprFromSchema`, standalone combinators `lit`, `eq`, `gte`, `and`, `or`, etc., `exprFunction`, `Paths`) |
 | `effect-expr/cel` | Tree-shakeable CEL dialect (`Cel`, `CelLayer`, `Cel.layer`, `Cel.withExtensions`, `Cel.print` / `toCel`, pre-bound helpers) |
-| `effect-expr/expr` | Tree-shakeable expr-lang dialect (`ExprLang`, `ExprLangLayer`, `ExprLang.layer`, `ExprLang.withExtensions`, `ExprLang.print` / `toExprLang`, pre-bound helpers) |
+| `effect-expr/expr-lang` | Tree-shakeable expr-lang dialect (`ExprLang`, `ExprLangLayer`, `ExprLang.layer`, `ExprLang.withExtensions`, `ExprLang.print` / `toExprLang`, pre-bound helpers) |
 | `effect-expr/ext/strings` | String extension pack (`StringsExtension`, `StringsExt`) |
 | `effect-expr/ext/math` | Math & bitwise extension pack (`MathExtension`, `MathExt`) |
 | `effect-expr/ext/encoders` | Base64 & JSON extension pack (`EncodersExtension`, `EncodersExt`) |
@@ -331,7 +331,7 @@ Measured with Node v24.13.0 on Apple M2 Max (`effect` peer dependency externaliz
 | --- | --- | ---: | ---: | --- |
 | `effect-expr/Engine` (core only) | `0.1.0` | 62.6 kB | 15.5 kB | Peer `effect` externalized; zero dialect builtins |
 | `effect-expr/cel` | `0.1.0` | 74.6 kB | 18.7 kB | Peer `effect` externalized; CEL only (tree-shaken) |
-| `effect-expr/expr` | `0.1.0` | 80.0 kB | 19.7 kB | Peer `effect` externalized; expr-lang only (tree-shaken) |
+| `effect-expr/expr-lang` | `0.1.0` | 80.0 kB | 19.7 kB | Peer `effect` externalized; expr-lang only (tree-shaken) |
 | `effect-expr` (both dialects) | `0.1.0` | 90.7 kB | 22.8 kB | Peer `effect` externalized; CEL + expr-lang |
 | `@marcbachmann/cel-js` | `8.0.0` | 83.2 kB | 23.7 kB | Standalone CEL engine |
 | `@bufbuild/cel` | `0.6.2` | 273.8 kB | 66.0 kB | Includes `@bufbuild/protobuf` dependency |
@@ -346,7 +346,7 @@ Measured with `pnpm run bench` (Node v24.13.0, Apple M2 Max, 200ms warmup + 500m
 | Engine | Arith/Logic (compiled) | Nested Props (compiled) | Cold Parse + Eval | List Macro (compiled) |
 | --- | ---: | ---: | ---: | ---: |
 | `effect-expr/cel` | 100,515 (9.95 µs) | 59,156 (16.90 µs) | 76,097 (13.14 µs) | 41,399 (24.16 µs) |
-| `effect-expr/expr` | 110,399 (9.06 µs) | 59,369 (16.84 µs) | 76,875 (13.01 µs) | 40,943 (24.42 µs) |
+| `effect-expr/expr-lang` | 110,399 (9.06 µs) | 59,369 (16.84 µs) | 76,875 (13.01 µs) | 40,943 (24.42 µs) |
 | `@marcbachmann/cel-js` | 9,154,795 (0.11 µs) | 2,656,769 (0.38 µs) | 614,648 (1.63 µs) | 1,705,801 (0.59 µs) |
 | `@bufbuild/cel` | 3,856,546 (0.26 µs) | 1,034,624 (0.97 µs) | 53,847 (18.57 µs) | 249,872 (4.00 µs) |
 | `expr-eval` | 2,790,028 (0.36 µs) | 2,068,560 (0.48 µs) | 249,674 (4.01 µs) | — |

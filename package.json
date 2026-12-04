@@ -78,7 +78,7 @@
       "types": "./dist/Cel.d.ts",
       "import": "./dist/Cel.js"
     },
-    "./expr": {
+    "./expr-lang": {
       "types": "./dist/ExprLang.d.ts",
       "import": "./dist/ExprLang.js"
     },

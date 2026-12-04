@@ -92,7 +92,7 @@ describe("2. Browser bundle verification (rolldown)", () => {
     }
   });
 
-  it("tree-shakes unused dialect builtins across effect-expr/cel, effect-expr/expr, effect-expr/Engine, and effect-expr/TypedExpr", async () => {
+  it("tree-shakes unused dialect builtins across effect-expr/cel, effect-expr/expr-lang, effect-expr/Engine, and effect-expr/TypedExpr", async () => {
     const bundleBrowserEsm = async (entryRelativePath: string): Promise<string> => {
       const warnings: Array<string> = [];
       const bundle = await rolldown({
@@ -133,7 +133,7 @@ describe("2. Browser bundle verification (rolldown)", () => {
       expect(celCode, `dist/Cel.js must not contain ${forbidden}`).not.toContain(forbidden);
     }
 
-    // effect-expr/expr must contain zero CEL-only builtins or printers
+    // effect-expr/expr-lang must contain zero CEL-only builtins or printers
     for (const forbidden of ["getDayOfYear", "getDayOfMonth", "celOnlyBuiltins", "toCel"]) {
       expect(exprCode, `dist/ExprLang.js must not contain ${forbidden}`).not.toContain(forbidden);
     }
