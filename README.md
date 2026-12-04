@@ -1,10 +1,10 @@
 # effect-expr
 
-Effect-native safe expression engine supporting **CEL** (`"cel"`) and **expr-lang** (`"expr"`) dialects with Effect Schema static typechecking, effectful custom functions, static analysis, and bounded execution limits.
+Effect-native safe expression engine for **Google CEL** (`effect-expr/cel`) and **expr-lang** (`effect-expr/expr-lang`) with tree-shakeable Effect Layers, compile-time TypeScript DSL combinators, `effect/Schema` static typechecking, effectful custom functions, and bounded execution limits.
 
-- **Pure TypeScript & Browser-Safe**: Zero `node:*` imports. Runs in Node.js, Bun, Deno, browsers, and edge workers.
-- **Two Dialects, One AST**: Evaluate Google CEL (`"cel"`) or expr-lang (`"expr"`) expressions through a unified compiler and interpreter.
-- **Schema-Driven Typechecking**: Derive `TypeEnv` directly from `effect/Schema` definitions and catch type errors before evaluation.
+- **Pure TypeScript & Browser-Safe**: Zero `node:*` imports, zero `Buffer`, zero `eval` / `new Function`. Runs in Node.js, Bun, Deno, browsers, and edge workers.
+- **Tree-Shakeable Dialect Layers**: Import `effect-expr/cel` or `effect-expr/expr-lang` and compose optional `effect-expr/ext/*` packs so bundlers drop unused dialects and builtins.
+- **Compile-Time & Schema Typechecking**: Author type-safe rules with `effect-expr/TypedExpr` (`Paths<Context>`, functional combinators, `exprFunction`) or statically check raw expression strings against `effect/Schema`.
 - **Effectful Custom Functions**: Register sync or `Effect`-returning custom functions with full dependency injection and typed errors.
 - **Defense-in-Depth Limits**: Enforce expression length, AST depth, evaluation step count, collection size, string length, and regex input length via `ExprLimitsService`.
 
@@ -16,9 +16,7 @@ pnpm add effect-expr effect
 
 ## Quickstart
 
-Import an isolated, tree-shakeable dialect entrypoint — `effect-expr/cel` (`Cel.evaluate`, `Cel.layer`, `Cel.print`) or `effect-expr/expr-lang` (`ExprLang.evaluate`, `ExprLang.layer`, `ExprLang.print`) — as the primary API.
-
-> **Deprecation notice:** Passing `{ dialect: "cel" | "expr" }` to root `effect-expr` helpers (`evaluate`, `compile`, `parse`, `check`, `partialEval`) is `@deprecated` in favor of isolated `effect-expr/cel` and `effect-expr/expr-lang` imports (or `Engine.*` with `Cel.layer` / `ExprLang.layer`). It remains supported for backward compatibility.
+Import the dialect you need — `effect-expr/cel` or `effect-expr/expr-lang` — directly, or provide `Cel.layer` / `ExprLang.layer` to `effect-expr/Engine`:
 
 ### CEL Dialect
 
@@ -222,20 +220,11 @@ const masked = Engine.evaluate(`bitand(median(values), 7)`, { values: [3, 6, 9] 
 );
 ```
 
-> **Deprecated root `{ dialect }` API:** For backward compatibility with existing multi-dialect code, the root `effect-expr` entrypoint still accepts `{ dialect: "cel" | "expr" }`, though new code should prefer `effect-expr/cel`, `effect-expr/expr-lang`, or `Engine.*` with `Cel.layer` / `ExprLang.layer`:
-
-```ts
-import * as Expr from "effect-expr";
-
-// @deprecated — prefer Cel.evaluate(...) from "effect-expr/cel"
-const result = Expr.evaluate(`user.age >= 18`, { user: { age: 21 } }, { dialect: "cel" });
-```
-
 ## Subpath Exports
 
 | Subpath | Description |
 | --- | --- |
-| `effect-expr` | Root re-exports and legacy `{ dialect }` helpers (`@deprecated` in favor of `effect-expr/cel` & `effect-expr/expr-lang`) |
+| `effect-expr` | Convenience root re-exports (`Engine`, `Cel`, `ExprLang`, `TypedExpr`, core types & errors) |
 | `effect-expr/Engine` | Dialect-contextual `Engine` APIs (`evaluate`, `compile`, `check`, `print`, etc.), `ExprDialect`, `ExprExtension`, `composeExtensions`, `extendDialect` |
 | `effect-expr/TypedExpr` | Compile-time typed expressions (`typedExpr`, `typedExprFromSchema`, standalone combinators `lit`, `eq`, `gte`, `and`, `or`, etc., `exprFunction`, `Paths`) |
 | `effect-expr/cel` | Tree-shakeable CEL dialect (`Cel`, `CelLayer`, `Cel.layer`, `Cel.withExtensions`, `Cel.print` / `toCel`, pre-bound helpers) |
