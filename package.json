@@ -124,6 +124,7 @@
     "lint": "oxlint --deny-warnings src test",
     "lint:fix": "pnpm lint --fix",
     "check": "turbo run typecheck lint format:check test",
+    "bench": "node scripts/benchmark.mjs",
     "prepublishOnly": "pnpm check",
     "changeset": "changeset",
     "version-packages": "changeset version",

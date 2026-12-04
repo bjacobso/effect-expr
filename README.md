@@ -227,6 +227,61 @@ Explicitly skipped non-goals (767): container/namespace resolution (217), `uint6
 pnpm test
 ```
 
+## Comparison & Benchmarks
+
+All size and throughput numbers below are reproducible on your own machine with:
+
+```bash
+pnpm run bench
+```
+
+The script ([scripts/benchmark.mjs](./scripts/benchmark.mjs)) installs the comparison libraries into a gitignored `.bench-cache/` directory, bundles each entrypoint with `rolldown` (`platform: "browser"`, `minify: true`), and runs timed warmup + evaluation loops.
+
+### Feature Comparison
+
+| Feature | `effect-expr` | `@marcbachmann/cel-js` | `@bufbuild/cel` | `expr-eval` | `jexl` | `filtrex` |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| CEL dialect | Yes | Yes | Yes | No | No | No |
+| `expr-lang` dialect (pipes, `#`, slices, ranges) | Yes | No | No | No | Partial (`\|`) | No |
+| Tree-shakeable dialect layers & extensions | Yes | No | No | No | No | No |
+| Effect `Schema` static typechecking | Yes | Custom | Protobuf | No | No | No |
+| Effectful / async custom functions & DI | Yes (Effect) | Sync only | Sync only | Sync only | Promises | Sync only |
+| Built-in resource limits (steps, depth, size) | Yes | No | No | No | No | No |
+| Zero `eval` / `new Function` (CSP-safe) | Yes | Yes | Yes | Yes | Yes | No (`new Function`) |
+| 100% browser-safe (zero `node:*` / `Buffer`) | Yes | Yes | Yes | Yes | Yes | Yes |
+
+### Browser Bundle Size (Rolldown ESM, minified + gzip)
+
+Measured with Node v24.13.0 on Apple M2 Max (`effect` peer dependency externalized for `effect-expr`):
+
+| Package / Entrypoint | Version | Minified | Gzip | Notes |
+| --- | --- | ---: | ---: | --- |
+| `effect-expr/Engine` (core only) | `0.1.0` | 62.6 kB | 15.5 kB | Peer `effect` externalized; zero dialect builtins |
+| `effect-expr/cel` | `0.1.0` | 74.6 kB | 18.7 kB | Peer `effect` externalized; CEL only (tree-shaken) |
+| `effect-expr/expr` | `0.1.0` | 80.0 kB | 19.7 kB | Peer `effect` externalized; expr-lang only (tree-shaken) |
+| `effect-expr` (both dialects) | `0.1.0` | 90.7 kB | 22.8 kB | Peer `effect` externalized; CEL + expr-lang |
+| `@marcbachmann/cel-js` | `8.0.0` | 83.2 kB | 23.7 kB | Standalone CEL engine |
+| `@bufbuild/cel` | `0.6.2` | 273.8 kB | 66.0 kB | Includes `@bufbuild/protobuf` dependency |
+| `expr-eval` | `2.0.2` | 24.8 kB | 7.7 kB | Standalone math/expr evaluator (no CEL) |
+| `jexl` | `2.3.0` | 19.2 kB | 5.1 kB | Standalone expression language (no CEL) |
+| `filtrex` | `3.1.0` | 25.6 kB | 7.4 kB | Standalone filter compiler (uses `new Function`, no CEL) |
+
+### Runtime Throughput (ops/sec, higher is better)
+
+Measured with `pnpm run bench` (Node v24.13.0, Apple M2 Max, 200ms warmup + 500ms timed run per workload):
+
+| Engine | Arith/Logic (compiled) | Nested Props (compiled) | Cold Parse + Eval | List Macro (compiled) |
+| --- | ---: | ---: | ---: | ---: |
+| `effect-expr/cel` | 100,515 (9.95 µs) | 59,156 (16.90 µs) | 76,097 (13.14 µs) | 41,399 (24.16 µs) |
+| `effect-expr/expr` | 110,399 (9.06 µs) | 59,369 (16.84 µs) | 76,875 (13.01 µs) | 40,943 (24.42 µs) |
+| `@marcbachmann/cel-js` | 9,154,795 (0.11 µs) | 2,656,769 (0.38 µs) | 614,648 (1.63 µs) | 1,705,801 (0.59 µs) |
+| `@bufbuild/cel` | 3,856,546 (0.26 µs) | 1,034,624 (0.97 µs) | 53,847 (18.57 µs) | 249,872 (4.00 µs) |
+| `expr-eval` | 2,790,028 (0.36 µs) | 2,068,560 (0.48 µs) | 249,674 (4.01 µs) | — |
+| `jexl` | 837,427 (1.19 µs) | 651,289 (1.54 µs) | 93,555 (10.69 µs) | — |
+| `filtrex` | 15,464,270 (0.06 µs) | — | 57,676 (17.34 µs) | — |
+
+> **Why compiled throughput differs:** `effect-expr` evaluates every AST node inside an Effect fiber with per-step resource limit checks (`ExprLimits`), typed `Effect` errors, `Clock` injection, and effectful custom function DI — trading raw micro-loop speed for safe, interruptible, sandboxed execution (~10–24 µs per rule, or ~40k–110k rules/sec on a single core). On cold parse + evaluate, `effect-expr` (~76k ops/sec) is faster than both `@bufbuild/cel` (~54k ops/sec) and `filtrex` (~58k ops/sec).
+
 ## License
 
 MIT

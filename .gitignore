@@ -4,3 +4,4 @@ coverage/
 *.tgz
 .cache/
 .turbo/
+.bench-cache/
