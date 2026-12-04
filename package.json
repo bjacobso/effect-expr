@@ -1,6 +1,6 @@
 {
   "name": "effect-expr",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Effect-native safe expression engine supporting CEL and expr-lang dialects with Schema-driven static typechecking and resource limits",
   "keywords": [
     "cel",
