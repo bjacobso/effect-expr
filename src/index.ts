@@ -11,6 +11,7 @@ export * as Lexer from "./Lexer.js";
 export * as Limits from "./Limits.js";
 export * as Parser from "./Parser.js";
 export * as Schema from "./Schema.js";
+export * as TypedExpr from "./TypedExpr.js";
 export * as Value from "./Value.js";
 
 export const Type = {
@@ -20,10 +21,16 @@ export const Type = {
 
 export { analyze, analyzeAst, type AnalysisResult } from "./Analyze.js";
 export type { Dialect, Expr } from "./Ast.js";
-export { Cel, CelLayer } from "./Cel.js";
+export { Cel, CelLayer, toCel } from "./Cel.js";
 export {
   ExprTypeSignatures,
+  /**
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   */
   check,
+  /**
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   */
   checkAst,
   type CheckOptions,
   type CheckResult,
@@ -44,9 +51,48 @@ export {
   type ExprDialectConfig,
   type ExprExtension,
 } from "./Engine.js";
-export { compile, evaluate, evaluateAst, partialEval, type EvalOptions } from "./Eval.js";
-export { ExprLang, ExprLangLayer } from "./ExprLang.js";
+export {
+  /**
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   */
+  compile,
+  /**
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   */
+  evaluate,
+  /**
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   */
+  evaluateAst,
+  /**
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   */
+  partialEval,
+  type EvalOptions,
+} from "./Eval.js";
+export { ExprLang, ExprLangLayer, toExprLang } from "./ExprLang.js";
 export type { ExprLimits } from "./Limits.js";
-export { parse, type ParseOptions } from "./Parser.js";
+export {
+  /**
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   */
+  parse,
+  type ParseOptions,
+} from "./Parser.js";
 export { envFromSchema, fromSchema } from "./Schema.js";
+export {
+  ExprFunction,
+  TypedExpression,
+  cond,
+  exprFunction,
+  functionsToExtension,
+  literal,
+  typedExpr,
+  typedExprFromSchema,
+  type ExprInput,
+  type LiteralValue,
+  type PathValue,
+  type Paths,
+  type TypedCompiledExpr,
+} from "./TypedExpr.js";
 export type { ExprType, TypeEnv } from "./Type.js";

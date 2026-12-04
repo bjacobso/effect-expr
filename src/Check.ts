@@ -56,6 +56,9 @@ export class ExprTypeSignatures extends Context.Service<ExprTypeSignatures, Buil
 }
 
 export interface CheckOptions {
+  /**
+   * @deprecated Use isolated imports `effect-expr/cel` or `effect-expr/expr` instead.
+   */
   readonly dialect?: Dialect | undefined;
   readonly functions?: Readonly<Record<string, FunctionSignature>> | undefined;
   readonly builtinTypes?: BuiltinTypeRegistry | undefined;

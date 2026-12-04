@@ -16,14 +16,18 @@ pnpm add effect-expr effect
 
 ## Quickstart
 
+Import an isolated, tree-shakeable dialect entrypoint — `effect-expr/cel` (`Cel.evaluate`, `Cel.layer`, `Cel.print`) or `effect-expr/expr` (`ExprLang.evaluate`, `ExprLang.layer`, `ExprLang.print`) — as the primary API.
+
+> **Deprecation notice:** Passing `{ dialect: "cel" | "expr" }` to root `effect-expr` helpers (`evaluate`, `compile`, `parse`, `check`, `partialEval`) is `@deprecated` in favor of isolated `effect-expr/cel` and `effect-expr/expr` imports (or `Engine.*` with `Cel.layer` / `ExprLang.layer`). It remains supported for backward compatibility.
+
 ### CEL Dialect
 
 ```ts
 import { Effect } from "effect";
-import * as Expr from "effect-expr";
+import { Cel } from "effect-expr/cel";
 
 const program = Effect.gen(function* () {
-  const allowed = yield* Expr.evaluate(
+  const allowed = yield* Cel.evaluate(
     `user.age >= 18 && user.roles.exists(r, r == "admin") && has(user.email)`,
     {
       user: {
@@ -32,7 +36,6 @@ const program = Effect.gen(function* () {
         email: "ada@example.com",
       },
     },
-    { dialect: "cel" },
   );
 
   return allowed; // true
@@ -43,20 +46,16 @@ const program = Effect.gen(function* () {
 
 ```ts
 import { Effect } from "effect";
-import * as Expr from "effect-expr";
+import { ExprLang } from "effect-expr/expr";
 
 const program = Effect.gen(function* () {
-  const total = yield* Expr.evaluate(
-    `items | filter(#.active) | map(#.price) | sum()`,
-    {
-      items: [
-        { active: true, price: 12 },
-        { active: false, price: 99 },
-        { active: true, price: 8 },
-      ],
-    },
-    { dialect: "expr" },
-  );
+  const total = yield* ExprLang.evaluate(`items | filter(#.active) | map(#.price) | sum()`, {
+    items: [
+      { active: true, price: 12 },
+      { active: false, price: 99 },
+      { active: true, price: 8 },
+    ],
+  });
 
   return total; // 20
 });
@@ -66,7 +65,7 @@ const program = Effect.gen(function* () {
 
 ```ts
 import { Effect, Schema } from "effect";
-import * as Expr from "effect-expr";
+import { Cel } from "effect-expr/cel";
 
 const EnvSchema = Schema.Struct({
   user: Schema.Struct({
@@ -77,14 +76,10 @@ const EnvSchema = Schema.Struct({
 });
 
 const program = Effect.gen(function* () {
-  const checked = yield* Expr.check(`user.age >= 21 && "vip" in user.tags`, EnvSchema, {
-    dialect: "cel",
-  });
+  const checked = yield* Cel.check(`user.age >= 21 && "vip" in user.tags`, EnvSchema);
   // checked.passed === true, checked.type is booleanType
 
-  const compiled = yield* Expr.compile(`user.age >= 21 && "vip" in user.tags`, {
-    dialect: "cel",
-  });
+  const compiled = yield* Cel.compile(`user.age >= 21 && "vip" in user.tags`);
 
   return yield* compiled.evaluate({
     user: { name: "Ada", age: 36, tags: ["vip", "founder"] },
@@ -92,17 +87,82 @@ const program = Effect.gen(function* () {
 });
 ```
 
+### Compile-Time Type-Safe Expressions (`effect-expr/TypedExpr`)
+
+Build expressions with compile-time checked dotted paths (`Paths<Context>`), standalone functional DSL combinators (`and`, `or`, `eq`, `gte`, `lit`, etc.), Schema-validated custom functions (`exprFunction`), and statically checked expression strings (`checkString`). The same typed AST can be evaluated or printed to either dialect via `Cel.print`, `ExprLang.print`, or `Engine.print`:
+
+```ts
+import { Effect, Schema } from "effect";
+import * as Engine from "effect-expr/Engine";
+import { Cel } from "effect-expr/cel";
+import { ExprLang } from "effect-expr/expr";
+import { and, eq, exprFunction, gte, typedExprFromSchema } from "effect-expr/TypedExpr";
+
+const EnvSchema = Schema.Struct({
+  user: Schema.Struct({
+    age: Schema.Number,
+    role: Schema.String,
+  }),
+  subtotal: Schema.Number,
+});
+
+const e = typedExprFromSchema(EnvSchema);
+
+// Standalone functional combinators with compile-time checked paths and operand types
+const rule = and(gte(e.get("user.age"), 18), eq(e.get("user.role"), "admin"));
+
+// Print the same typed AST to CEL or expr-lang source syntax
+const celSource = Cel.print(rule); // 'user.age >= 18 && user.role == "admin"'
+const exprSource = ExprLang.print(rule); // 'user.age >= 18 && user.role == "admin"'
+
+// Schema-driven custom function (generates both runtime validation and static type signature)
+const applyDiscount = exprFunction(
+  "applyDiscount",
+  [Schema.Number, Schema.Number],
+  Schema.Number,
+  (price, rate) => Effect.succeed(price * (1 - rate)),
+);
+const discounted = e.call(applyDiscount, e.get("subtotal"), 0.2);
+
+const program = Effect.gen(function* () {
+  const ctx = { user: { age: 24, role: "admin" }, subtotal: 100 };
+
+  // Evaluate typed AST expressions (typed as boolean / number)
+  const eligible = yield* e.evaluate(rule, ctx); // true
+  const finalPrice = yield* e.evaluate(discounted, ctx); // 80
+
+  // Print using the dialect provided in the Effect context
+  const printed = yield* Engine.print(rule); // 'user.age >= 18 && user.role == "admin"'
+
+  // Parse + statically typecheck a raw string against EnvSchema and an expected return Schema
+  const checkedRule = yield* e.checkString(`user.age >= 18 && subtotal > 50`, Schema.Boolean);
+  const passed = yield* checkedRule.evaluate(ctx); // true
+
+  return { eligible, finalPrice, printed, passed, celSource, exprSource };
+}).pipe(Effect.provide(Cel.withExtensions(applyDiscount.toExtension())));
+```
+
+When you do not need custom functions, provide `Cel.layer` (or `ExprLang.layer`) directly:
+
+```ts
+const verified = e.checkString(`user.age >= 18`, Schema.Boolean).pipe(
+  Effect.flatMap((compiled) =>
+    compiled.evaluate({ user: { age: 24, role: "admin" }, subtotal: 100 }),
+  ),
+  Effect.provide(Cel.layer),
+);
+```
+
 ### Effectful Custom Functions
 
 ```ts
 import { Effect } from "effect";
-import * as Expr from "effect-expr";
+import { Cel } from "effect-expr/cel";
 
-const program = Expr.evaluate(
+const program = Cel.evaluate(
   `isFeatureEnabled("dark-mode", user.id)`,
   { user: { id: "usr_123" } },
   {
-    dialect: "cel",
     functions: {
       isFeatureEnabled: (flag, userId) =>
         Effect.succeed(flag === "dark-mode" && userId === "usr_123"),
@@ -114,11 +174,10 @@ const program = Expr.evaluate(
 ### Execution Limits
 
 ```ts
-import { Effect } from "effect";
-import * as Expr from "effect-expr";
+import { Cel } from "effect-expr/cel";
 import { withLimits } from "effect-expr/Limits";
 
-const program = Expr.evaluate(`items.all(x, x > 0)`, { items: [1, 2, 3] }, { dialect: "cel" }).pipe(
+const program = Cel.evaluate(`items.all(x, x > 0)`, { items: [1, 2, 3] }).pipe(
   withLimits({
     maxExpressionLength: 2_048,
     maxAstDepth: 32,
@@ -149,6 +208,10 @@ const celCheck = Engine.evaluate(`user.age >= 18`, { user: { age: 21 } }).pipe(
   Effect.provide(Cel.layer),
 );
 
+const exprCheck = Engine.evaluate(`items | sum()`, { items: [1, 2, 3] }).pipe(
+  Effect.provide(ExprLang.layer),
+);
+
 // Compose a dialect with tree-shakeable extension packs (runtime + static types)
 const encoded = Engine.evaluate(`toBase64(lowerAscii(msg))`, { msg: "Hello" }).pipe(
   Effect.provide(Cel.withExtensions(StringsExtension, EncodersExtension)),
@@ -159,14 +222,24 @@ const masked = Engine.evaluate(`bitand(median(values), 7)`, { values: [3, 6, 9] 
 );
 ```
 
+> **Deprecated root `{ dialect }` API:** For backward compatibility with existing multi-dialect code, the root `effect-expr` entrypoint still accepts `{ dialect: "cel" | "expr" }`, though new code should prefer `effect-expr/cel`, `effect-expr/expr`, or `Engine.*` with `Cel.layer` / `ExprLang.layer`:
+
+```ts
+import * as Expr from "effect-expr";
+
+// @deprecated — prefer Cel.evaluate(...) from "effect-expr/cel"
+const result = Expr.evaluate(`user.age >= 18`, { user: { age: 21 } }, { dialect: "cel" });
+```
+
 ## Subpath Exports
 
 | Subpath | Description |
 | --- | --- |
-| `effect-expr` | High-level `parse`, `check`, `compile`, `evaluate`, and re-exports |
-| `effect-expr/Engine` | Dialect-contextual `Engine` APIs, `ExprDialect`, `ExprExtension`, `composeExtensions`, `extendDialect` |
-| `effect-expr/cel` | Tree-shakeable CEL dialect (`Cel`, `CelLayer`, `Cel.layer`, `Cel.withExtensions`, pre-bound helpers) |
-| `effect-expr/expr` | Tree-shakeable expr-lang dialect (`ExprLang`, `ExprLangLayer`, `ExprLang.layer`, `ExprLang.withExtensions`, pre-bound helpers) |
+| `effect-expr` | Root re-exports and legacy `{ dialect }` helpers (`@deprecated` in favor of `effect-expr/cel` & `effect-expr/expr`) |
+| `effect-expr/Engine` | Dialect-contextual `Engine` APIs (`evaluate`, `compile`, `check`, `print`, etc.), `ExprDialect`, `ExprExtension`, `composeExtensions`, `extendDialect` |
+| `effect-expr/TypedExpr` | Compile-time typed expressions (`typedExpr`, `typedExprFromSchema`, standalone combinators `lit`, `eq`, `gte`, `and`, `or`, etc., `exprFunction`, `Paths`) |
+| `effect-expr/cel` | Tree-shakeable CEL dialect (`Cel`, `CelLayer`, `Cel.layer`, `Cel.withExtensions`, `Cel.print` / `toCel`, pre-bound helpers) |
+| `effect-expr/expr` | Tree-shakeable expr-lang dialect (`ExprLang`, `ExprLangLayer`, `ExprLang.layer`, `ExprLang.withExtensions`, `ExprLang.print` / `toExprLang`, pre-bound helpers) |
 | `effect-expr/ext/strings` | String extension pack (`StringsExtension`, `StringsExt`) |
 | `effect-expr/ext/math` | Math & bitwise extension pack (`MathExtension`, `MathExt`) |
 | `effect-expr/ext/encoders` | Base64 & JSON extension pack (`EncodersExtension`, `EncodersExt`) |

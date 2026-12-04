@@ -38,6 +38,7 @@ export interface ExprDialectConfig {
   readonly dialect: Dialect;
   readonly builtins: BuiltinRegistry;
   readonly builtinTypes: BuiltinTypeRegistry;
+  readonly print?: ((expr: Expr) => string) | undefined;
 }
 
 export class ExprDialect extends Context.Service<ExprDialect, ExprDialectConfig>()(
@@ -200,4 +201,21 @@ export const partialEvalAst = (
       ...options,
       dialect: config.dialect,
     });
+  });
+
+/**
+ * Print a parsed AST (or `TypedExpression`) into source syntax using the `ExprDialect` from the Effect context.
+ */
+export const print = (
+  expr: Expr | { readonly ast: Expr },
+): Effect.Effect<string, never, ExprDialect> =>
+  Effect.gen(function* () {
+    const config = yield* ExprDialect;
+    const ast = "ast" in expr ? expr.ast : expr;
+    if (config.print !== undefined) {
+      return config.print(ast);
+    }
+    return yield* Effect.die(
+      new Error(`ExprDialect '${config.dialect}' does not define a print function`),
+    );
   });

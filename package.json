@@ -109,6 +109,10 @@
     "./Analyze": {
       "types": "./dist/Analyze.d.ts",
       "import": "./dist/Analyze.js"
+    },
+    "./TypedExpr": {
+      "types": "./dist/TypedExpr.d.ts",
+      "import": "./dist/TypedExpr.js"
     }
   },
   "publishConfig": {

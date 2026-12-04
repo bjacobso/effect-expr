@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import * as EffectModule from "effect";
 import * as EffectEncodingModule from "effect/encoding";
@@ -8,7 +8,14 @@ import { Effect, Schema } from "effect";
 import { rolldown } from "rolldown";
 import { describe, expect, it } from "vitest";
 import * as Expr from "../src/index.js";
-import { ExprFunctions } from "../src/Builtins.js";
+import type * as CelModule from "../src/Cel.js";
+import type * as ExprLangModule from "../src/ExprLang.js";
+import type * as LimitsModule from "../src/Limits.js";
+import type * as TypedExprModule from "../src/TypedExpr.js";
+import type * as CollectionsExtModule from "../src/ext/collections.js";
+import type * as EncodersExtModule from "../src/ext/encoders.js";
+import type * as MathExtModule from "../src/ext/math.js";
+import type * as StringsExtModule from "../src/ext/strings.js";
 import { withLimits } from "../src/Limits.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -85,7 +92,7 @@ describe("2. Browser bundle verification (rolldown)", () => {
     }
   });
 
-  it("tree-shakes unused dialect builtins across effect-expr/cel, effect-expr/expr, and effect-expr/Engine", async () => {
+  it("tree-shakes unused dialect builtins across effect-expr/cel, effect-expr/expr, effect-expr/Engine, and effect-expr/TypedExpr", async () => {
     const bundleBrowserEsm = async (entryRelativePath: string): Promise<string> => {
       const warnings: Array<string> = [];
       const bundle = await rolldown({
@@ -105,14 +112,15 @@ describe("2. Browser bundle verification (rolldown)", () => {
         .join("\n");
     };
 
-    const [rootCode, celCode, exprCode, engineCode] = await Promise.all([
+    const [rootCode, celCode, exprCode, engineCode, typedExprCode] = await Promise.all([
       bundleBrowserEsm("dist/index.js"),
       bundleBrowserEsm("dist/Cel.js"),
       bundleBrowserEsm("dist/ExprLang.js"),
       bundleBrowserEsm("dist/Engine.js"),
+      bundleBrowserEsm("dist/TypedExpr.js"),
     ]);
 
-    // effect-expr/cel must contain zero expr-lang-only builtins
+    // effect-expr/cel must contain zero expr-lang-only builtins or printers
     for (const forbidden of [
       "trimPrefix",
       "splitAfter",
@@ -120,12 +128,13 @@ describe("2. Browser bundle verification (rolldown)", () => {
       "lastIndexOf",
       "hasPrefix",
       "exprOnlyBuiltins",
+      "toExprLang",
     ]) {
       expect(celCode, `dist/Cel.js must not contain ${forbidden}`).not.toContain(forbidden);
     }
 
-    // effect-expr/expr must contain zero CEL-only builtins
-    for (const forbidden of ["getDayOfYear", "getDayOfMonth", "celOnlyBuiltins"]) {
+    // effect-expr/expr must contain zero CEL-only builtins or printers
+    for (const forbidden of ["getDayOfYear", "getDayOfMonth", "celOnlyBuiltins", "toCel"]) {
       expect(exprCode, `dist/ExprLang.js must not contain ${forbidden}`).not.toContain(forbidden);
     }
 
@@ -134,11 +143,23 @@ describe("2. Browser bundle verification (rolldown)", () => {
       expect(engineCode, `dist/Engine.js must not contain ${forbidden}`).not.toContain(forbidden);
     }
 
-    // Dialect bundles must each be strictly smaller than the full root bundle
+    // effect-expr/TypedExpr must be browser-safe and contain neither dialect's builtins
+    expect(typedExprCode, "dist/TypedExpr.js must not import node:*").not.toMatch(
+      /["']node:[^"']+["']/,
+    );
+    expect(typedExprCode, "dist/TypedExpr.js must not reference Buffer.").not.toMatch(/\bBuffer\./);
+    for (const forbidden of ["celOnlyBuiltins", "exprOnlyBuiltins"]) {
+      expect(typedExprCode, `dist/TypedExpr.js must not contain ${forbidden}`).not.toContain(
+        forbidden,
+      );
+    }
+
+    // Dialect and core bundles must each be strictly smaller than the full root bundle
     expect(celCode.length).toBeLessThan(rootCode.length);
     expect(exprCode.length).toBeLessThan(rootCode.length);
     expect(engineCode.length).toBeLessThan(celCode.length);
     expect(engineCode.length).toBeLessThan(exprCode.length);
+    expect(typedExprCode.length).toBeLessThan(rootCode.length);
   });
 });
 
@@ -387,6 +408,130 @@ describe("3. Browser VM sandbox test (clean node:vm context)", () => {
     );
     expect(bitandResult).toBe(2);
   });
+
+  it("executes TypedExpr (standalone combinators, printers, exprFunction, Cel.withExtensions) in a clean browser VM", async () => {
+    const virtualEntryId = "\0virtual-browser-typed-expr-entry";
+    const typedExprPath = JSON.stringify(resolve(repoRoot, "dist/TypedExpr.js"));
+    const celPath = JSON.stringify(resolve(repoRoot, "dist/Cel.js"));
+    const exprPath = JSON.stringify(resolve(repoRoot, "dist/ExprLang.js"));
+    const enginePath = JSON.stringify(resolve(repoRoot, "dist/Engine.js"));
+
+    const bundle = await rolldown({
+      input: virtualEntryId,
+      platform: "browser",
+      external: [/^effect(\/.*)?$/],
+      plugins: [
+        {
+          name: "virtual-browser-typed-expr-entry",
+          resolveId(id) {
+            if (id === virtualEntryId) {
+              return virtualEntryId;
+            }
+            return null;
+          },
+          load(id) {
+            if (id === virtualEntryId) {
+              return [
+                `export * as TypedExpr from ${typedExprPath};`,
+                `export { Cel } from ${celPath};`,
+                `export { ExprLang } from ${exprPath};`,
+                `export * as Engine from ${enginePath};`,
+              ].join("\n");
+            }
+            return null;
+          },
+        },
+      ],
+    });
+
+    const generated = await bundle.generate({ format: "cjs" });
+    await bundle.close();
+
+    const chunk = generated.output.find((o) => o.type === "chunk");
+    expect(chunk).toBeDefined();
+    if (chunk === undefined || chunk.type !== "chunk") {
+      return;
+    }
+
+    const moduleObj: { exports: Record<string, unknown> } = { exports: {} };
+    const sandbox = vm.createContext({
+      exports: moduleObj.exports,
+      module: moduleObj,
+      require: (id: string) => {
+        if (id === "effect") {
+          return EffectModule;
+        }
+        throw new Error(`Disallowed require in browser sandbox: ${id}`);
+      },
+    });
+
+    expect(vm.runInContext("typeof process", sandbox)).toBe("undefined");
+    expect(vm.runInContext("typeof Buffer", sandbox)).toBe("undefined");
+    expect(vm.runInContext("typeof global", sandbox)).toBe("undefined");
+
+    vm.runInContext(chunk.code, sandbox);
+
+    const vmExports = moduleObj.exports as {
+      TypedExpr: typeof TypedExprModule;
+      Cel: typeof Expr.Cel;
+      ExprLang: typeof Expr.ExprLang;
+      Engine: typeof Expr.Engine;
+    };
+
+    const EnvSchema = Schema.Struct({
+      user: Schema.Struct({
+        age: Schema.Number,
+        role: Schema.String,
+      }),
+      subtotal: Schema.Number,
+    });
+
+    const e = vmExports.TypedExpr.typedExprFromSchema(EnvSchema);
+    const { and, eq, gte } = vmExports.TypedExpr;
+    const applyDiscount = vmExports.TypedExpr.exprFunction(
+      "applyDiscount",
+      [Schema.Number, Schema.Number],
+      Schema.Number,
+      (price, rate) => Effect.succeed(price * (1 - rate)),
+    );
+
+    const isEligible = and(gte(e.get("user.age"), 18), eq(e.get("user.role"), "admin"));
+    const discounted = e.call(applyDiscount, e.get("subtotal"), 0.25);
+
+    expect(vmExports.Cel.print(isEligible)).toBe(`user.age >= 18 && user.role == "admin"`);
+    expect(vmExports.ExprLang.print(isEligible)).toBe(`user.age >= 18 && user.role == "admin"`);
+    expect(
+      await Effect.runPromise(
+        vmExports.Engine.print(isEligible).pipe(Effect.provide(vmExports.Cel.layer)),
+      ),
+    ).toBe(`user.age >= 18 && user.role == "admin"`);
+    expect(
+      await Effect.runPromise(
+        vmExports.Engine.print(isEligible).pipe(Effect.provide(vmExports.ExprLang.layer)),
+      ),
+    ).toBe(`user.age >= 18 && user.role == "admin"`);
+
+    const ctx = { user: { age: 28, role: "admin" }, subtotal: 200 };
+    const layer = vmExports.Cel.withExtensions(applyDiscount.toExtension());
+
+    const eligible = await Effect.runPromise(
+      e.evaluate(isEligible, ctx).pipe(Effect.provide(vmExports.Cel.layer)),
+    );
+    expect(eligible).toBe(true);
+
+    const finalPrice = await Effect.runPromise(
+      e.evaluate(discounted, ctx).pipe(Effect.provide(layer)),
+    );
+    expect(finalPrice).toBe(150);
+
+    const checked = await Effect.runPromise(
+      e.checkString(`applyDiscount(subtotal, 0.1) >= 150`, Schema.Boolean).pipe(
+        Effect.flatMap((compiled) => compiled.evaluate(ctx)),
+        Effect.provide(layer),
+      ),
+    );
+    expect(checked).toBe(true);
+  });
 });
 
 describe("4. Cross-module integration checks (parser + eval + checker)", () => {
@@ -589,36 +734,59 @@ describe("4. Cross-module integration checks (parser + eval + checker)", () => {
 });
 
 describe("5. README.md quickstart examples", () => {
-  it("runs all README quickstart examples cleanly against the exported API", async () => {
+  it("runs all README quickstart examples cleanly against the real built dist", async () => {
+    const loadDist = <T>(relativePath: string): Promise<T> =>
+      import(pathToFileURL(resolve(repoRoot, relativePath)).href) as Promise<T>;
+
+    const [
+      distRoot,
+      distCel,
+      distExprLang,
+      distEngine,
+      distTypedExpr,
+      distLimits,
+      distStrings,
+      distMath,
+      distEncoders,
+      distCollections,
+    ] = await Promise.all([
+      loadDist<typeof Expr>("dist/index.js"),
+      loadDist<typeof CelModule>("dist/Cel.js"),
+      loadDist<typeof ExprLangModule>("dist/ExprLang.js"),
+      loadDist<typeof Expr.Engine>("dist/Engine.js"),
+      loadDist<typeof TypedExprModule>("dist/TypedExpr.js"),
+      loadDist<typeof LimitsModule>("dist/Limits.js"),
+      loadDist<typeof StringsExtModule>("dist/ext/strings.js"),
+      loadDist<typeof MathExtModule>("dist/ext/math.js"),
+      loadDist<typeof EncodersExtModule>("dist/ext/encoders.js"),
+      loadDist<typeof CollectionsExtModule>("dist/ext/collections.js"),
+    ]);
+
+    const { Cel } = distCel;
+    const { ExprLang } = distExprLang;
+    const { and, eq, exprFunction, gte, typedExprFromSchema } = distTypedExpr;
+
     // Quickstart 1: CEL Dialect
     const allowed = await Effect.runPromise(
-      Expr.evaluate(
-        `user.age >= 18 && user.roles.exists(r, r == "admin") && has(user.email)`,
-        {
-          user: {
-            age: 24,
-            roles: ["editor", "admin"],
-            email: "ada@example.com",
-          },
+      Cel.evaluate(`user.age >= 18 && user.roles.exists(r, r == "admin") && has(user.email)`, {
+        user: {
+          age: 24,
+          roles: ["editor", "admin"],
+          email: "ada@example.com",
         },
-        { dialect: "cel" },
-      ),
+      }),
     );
     expect(allowed).toBe(true);
 
     // Quickstart 2: expr-lang Dialect
     const total = await Effect.runPromise(
-      Expr.evaluate(
-        `items | filter(#.active) | map(#.price) | sum()`,
-        {
-          items: [
-            { active: true, price: 12 },
-            { active: false, price: 99 },
-            { active: true, price: 8 },
-          ],
-        },
-        { dialect: "expr" },
-      ),
+      ExprLang.evaluate(`items | filter(#.active) | map(#.price) | sum()`, {
+        items: [
+          { active: true, price: 12 },
+          { active: false, price: 99 },
+          { active: true, price: 8 },
+        ],
+      }),
     );
     expect(total).toBe(20);
 
@@ -631,16 +799,12 @@ describe("5. README.md quickstart examples", () => {
       }),
     });
     const checked = await Effect.runPromise(
-      Expr.check(`user.age >= 21 && "vip" in user.tags`, EnvSchema, {
-        dialect: "cel",
-      }),
+      Cel.check(`user.age >= 21 && "vip" in user.tags`, EnvSchema),
     );
     expect(checked.passed).toBe(true);
     expect(checked.type._tag).toBe("Boolean");
 
-    const compiled = await Effect.runPromise(
-      Expr.compile(`user.age >= 21 && "vip" in user.tags`, { dialect: "cel" }),
-    );
+    const compiled = await Effect.runPromise(Cel.compile(`user.age >= 21 && "vip" in user.tags`));
     const isVipAdult = await Effect.runPromise(
       compiled.evaluate({
         user: { name: "Ada", age: 36, tags: ["vip", "founder"] },
@@ -648,13 +812,62 @@ describe("5. README.md quickstart examples", () => {
     );
     expect(isVipAdult).toBe(true);
 
-    // Quickstart 4: Effectful Custom Functions
+    // Quickstart 4: Compile-Time Type-Safe Expressions (effect-expr/TypedExpr)
+    const TypedEnvSchema = Schema.Struct({
+      user: Schema.Struct({
+        age: Schema.Number,
+        role: Schema.String,
+      }),
+      subtotal: Schema.Number,
+    });
+    const e = typedExprFromSchema(TypedEnvSchema);
+    const rule = and(gte(e.get("user.age"), 18), eq(e.get("user.role"), "admin"));
+    const celSource = Cel.print(rule);
+    const exprSource = ExprLang.print(rule);
+    const applyDiscount = exprFunction(
+      "applyDiscount",
+      [Schema.Number, Schema.Number],
+      Schema.Number,
+      (price, rate) => Effect.succeed(price * (1 - rate)),
+    );
+    const discounted = e.call(applyDiscount, e.get("subtotal"), 0.2);
+
+    const typedResult = await Effect.runPromise(
+      Effect.gen(function* () {
+        const ctx = { user: { age: 24, role: "admin" }, subtotal: 100 };
+        const eligible = yield* e.evaluate(rule, ctx);
+        const finalPrice = yield* e.evaluate(discounted, ctx);
+        const printed = yield* distEngine.print(rule);
+        const checkedRule = yield* e.checkString(`user.age >= 18 && subtotal > 50`, Schema.Boolean);
+        const passed = yield* checkedRule.evaluate(ctx);
+        return { eligible, finalPrice, printed, passed, celSource, exprSource };
+      }).pipe(Effect.provide(Cel.withExtensions(applyDiscount.toExtension()))),
+    );
+    expect(typedResult).toEqual({
+      eligible: true,
+      finalPrice: 80,
+      printed: `user.age >= 18 && user.role == "admin"`,
+      passed: true,
+      celSource: `user.age >= 18 && user.role == "admin"`,
+      exprSource: `user.age >= 18 && user.role == "admin"`,
+    });
+
+    const verified = await Effect.runPromise(
+      e.checkString(`user.age >= 18`, Schema.Boolean).pipe(
+        Effect.flatMap((compiledRule) =>
+          compiledRule.evaluate({ user: { age: 24, role: "admin" }, subtotal: 100 }),
+        ),
+        Effect.provide(Cel.layer),
+      ),
+    );
+    expect(verified).toBe(true);
+
+    // Quickstart 5: Effectful Custom Functions
     const enabled = await Effect.runPromise(
-      Expr.evaluate(
+      Cel.evaluate(
         `isFeatureEnabled("dark-mode", user.id)`,
         { user: { id: "usr_123" } },
         {
-          dialect: "cel",
           functions: {
             isFeatureEnabled: (flag, userId) =>
               Effect.succeed(flag === "dark-mode" && userId === "usr_123"),
@@ -664,10 +877,10 @@ describe("5. README.md quickstart examples", () => {
     );
     expect(enabled).toBe(true);
 
-    // Quickstart 5: Execution Limits
+    // Quickstart 6: Execution Limits
     const allPositive = await Effect.runPromise(
-      Expr.evaluate(`items.all(x, x > 0)`, { items: [1, 2, 3] }, { dialect: "cel" }).pipe(
-        withLimits({
+      Cel.evaluate(`items.all(x, x > 0)`, { items: [1, 2, 3] }).pipe(
+        distLimits.withLimits({
           maxExpressionLength: 2_048,
           maxAstDepth: 32,
           maxSteps: 1_000,
@@ -679,11 +892,51 @@ describe("5. README.md quickstart examples", () => {
     );
     expect(allPositive).toBe(true);
 
-    // Ensure ExprFunctions layer also works
+    // Quickstart 7: Tree-Shakeable Dialect Layers & Extensions
+    const celCheck = await Effect.runPromise(
+      distEngine.evaluate(`user.age >= 18`, { user: { age: 21 } }).pipe(Effect.provide(Cel.layer)),
+    );
+    expect(celCheck).toBe(true);
+
+    const exprCheck = await Effect.runPromise(
+      distEngine
+        .evaluate(`items | sum()`, { items: [1, 2, 3] })
+        .pipe(Effect.provide(ExprLang.layer)),
+    );
+    expect(exprCheck).toBe(6);
+
+    const encoded = await Effect.runPromise(
+      distEngine
+        .evaluate(`toBase64(lowerAscii(msg))`, { msg: "Hello" })
+        .pipe(
+          Effect.provide(
+            Cel.withExtensions(distStrings.StringsExtension, distEncoders.EncodersExtension),
+          ),
+        ),
+    );
+    expect(encoded).toBe("aGVsbG8=");
+
+    const masked = await Effect.runPromise(
+      distEngine
+        .evaluate(`bitand(median(values), 7)`, { values: [3, 6, 9] })
+        .pipe(
+          Effect.provide(
+            ExprLang.withExtensions(distMath.MathExtension, distCollections.CollectionsExtension),
+          ),
+        ),
+    );
+    expect(masked).toBe(6);
+
+    // Quickstart 8: Root multi-dialect effect-expr & ExprFunctions layer
+    const rootResult = await Effect.runPromise(
+      distRoot.evaluate(`user.age >= 18`, { user: { age: 21 } }, { dialect: "cel" }),
+    );
+    expect(rootResult).toBe(true);
+
     const viaService = await Effect.runPromise(
-      Expr.evaluate(`greet(name)`, { name: "World" }, { dialect: "cel" }).pipe(
+      distRoot.evaluate(`greet(name)`, { name: "World" }, { dialect: "cel" }).pipe(
         Effect.provide(
-          ExprFunctions.layer({
+          distRoot.Builtins.ExprFunctions.layer({
             greet: (name) => Effect.succeed(`Hello, ${String(name)}!`),
           }),
         ),
